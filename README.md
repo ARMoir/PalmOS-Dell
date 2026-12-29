@@ -14,7 +14,7 @@ sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;25.2.9519653' 'cmake
 gradle :app:assembleDebug
 ```
 
-The GitHub Actions workflow also runs a host JNI smoke test, compiles the APK and checks its minSdk and x86 ABI. Download `PalmOS-Dell-x86-debug` from a successful [Actions run](https://github.com/ARMoir/PalmOS-Dell/actions). The debug build is intended for sideloading, not Play Store distribution.
+Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, Android 35 build-tools and platform, and NDK r25c. Set `ANDROID_PLATFORM_JAR`, `ANDROID_BUILD_TOOLS`, and `ANDROID_NDK_HOME` to the relevant absolute paths first. The GitHub Actions workflow uses this script, runs the host JNI smoke tests, signs the APK and checks its minSdk and x86 ABI. Download `PalmOS-Dell-x86-debug` from a successful [Actions run](https://github.com/ARMoir/PalmOS-Dell/actions). The debug build is intended for sideloading, not Play Store distribution.
 
 ## Try it on the Dell
 
