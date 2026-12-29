@@ -42,17 +42,24 @@ Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, A
 - **Physical buttons:** one short Palm up/down pulse per completed Android volume press, regardless of hold duration. Repeated down events and duplicate releases are ignored; same-direction bounce within 150 ms is suppressed. Android volume mode remains available.
 - **Upgrade:** same signing key and application ID as v0.3. Device responsiveness is not yet measured. Fullscreen applications still execute in the emulated CPU; a lower guest resolution reduces the workload rather than guaranteeing a specific speedup.
 
+## Version 0.3.2 Palm branding
+
+- A black startup screen with a blue Palm-inspired medallion remains visible until the first guest framebuffer is rendered. The same original tribute artwork is used for the launcher icon.
+- Open **⋮ → Palm lock-screen wallpaper**, review the preview and select **Apply**. Android 4.4 (API 19) exposes a shared system wallpaper, so this also changes the Android Home wallpaper. Some OEM keyguards may use a separate background. Android 7+ uses the separate lock-wallpaper API. No PIN, pattern, keyguard, power button or unlock behavior is changed. The wallpaper is never applied automatically. Restore your previous wallpaper through Android Settings if desired.
+- The artwork is an independently drawn tribute, not official Palm artwork or an indication of endorsement. The source generator is `tools/BrandArt.java`.
+- This version changes Java and resources only; session data, native emulator and signing identity are unchanged. For a local Java/resource-only build, `PALMOS_PREBUILT_NATIVE_LIB` can select a previously compiled matching x86 core; CI still builds the native library from source. Lock-screen appearance needs verification on the physical Dell.
+
 ## Try it on the Dell
 
 1. Back up any important data. Enable Developer options and USB debugging; connect the tablet.
 2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. Expected: Venue 7, `x86`, `19`.
-3. Install the APK: `adb install -r PalmOS-Dell-0.3.1-x86-debug.apk`.
+3. Install the APK: `adb install -r PalmOS-Dell-0.3.2-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
 5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Dell Launcher, tap **⋮**, select **Open ROM**, then select the file. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.
 7. For diagnostic logs: `adb logcat -s AndroidRuntime libc DEBUG` and `adb shell dumpsys package com.palmosdell.launcher`.
 
-The app stores one guest ROM and session in its sandbox. To start with another ROM, back up any data and clear the app's storage (`adb shell pm clear com.palmosdell.launcher`, destructive to guest data only) before reimporting. Uninstalling returns the tablet to its prior state.
+The app stores one guest ROM and session in its sandbox. To start with another ROM, back up any data and clear the app's storage (`adb shell pm clear com.palmosdell.launcher`, destructive to guest data only) before reimporting. Uninstalling removes the launcher, but an applied system wallpaper remains until changed in Android Settings.
 
 ## Testing status
 

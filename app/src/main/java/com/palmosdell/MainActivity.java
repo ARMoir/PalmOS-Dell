@@ -2,6 +2,7 @@ package com.palmosdell;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.WallpaperManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -9,6 +10,7 @@ import android.content.IntentFilter;
 import android.content.SharedPreferences;
 import android.content.pm.ResolveInfo;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -25,12 +27,14 @@ import android.widget.EditText;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import android.os.Bundle;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -38,6 +42,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -82,6 +87,8 @@ public final class MainActivity extends Activity {
     private SharedPreferences prefs;
     private Display display;
     private TextView welcome;
+    private LinearLayout splash;
+    private boolean firstFrame, wallpaperApplying;
     private Button menu;
     private boolean busy, volumeNavigation=true;
     private boolean receiverRegistered;
@@ -101,7 +108,11 @@ public final class MainActivity extends Activity {
             if(render)lastFrameAttempt=begin;
             int dirty=Core.stepInto(render?frameBuffer:null);
             if(dirty>=0 && frameQueued.compareAndSet(false,true)) runOnUiThread(()->{
-                try { if(running) display.update(frameBuffer,dirty>>>16,dirty&0xffff); } finally { frameQueued.set(false); }
+                try {
+                    if(running && display.update(frameBuffer,dirty>>>16,dirty&0xffff) && !firstFrame) {
+                        firstFrame=true; updateUi();
+                    }
+                } finally { frameQueued.set(false); }
             });
             // Checkpoint dirty SD contents periodically; guest state saves on pause or request.
             if(begin-lastCheckpoint>=60000) { lastCheckpoint=begin; if(mounted && (!cardMatches() || !Core.saveCard(card.getAbsolutePath()))) message("SD checkpoint failed; reconnect the card and save"); }
@@ -125,8 +136,14 @@ public final class MainActivity extends Activity {
         screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();
         FrameLayout root=new FrameLayout(this); root.setBackgroundColor(Color.BLACK);
         display=new Display(); root.addView(display,new FrameLayout.LayoutParams(-1,-1));
-        welcome=new TextView(this); welcome.setTextColor(Color.WHITE); welcome.setTextSize(17); welcome.setGravity(Gravity.CENTER); welcome.setPadding(24,24,24,24);
-        welcome.setText("PalmOS Dell\n\nTap the menu to open a rePalm ROM."); root.addView(welcome,new FrameLayout.LayoutParams(-1,-1));
+        splash=new LinearLayout(this); splash.setOrientation(LinearLayout.VERTICAL); splash.setGravity(Gravity.CENTER);
+        splash.setBackgroundColor(Color.BLACK); splash.setClickable(true);
+        ImageView logo=new ImageView(this); logo.setImageResource(getApplicationInfo().icon);
+        logo.setContentDescription("PalmOS Dell medallion"); logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        splash.addView(logo,new LinearLayout.LayoutParams(dp(196),dp(196)));
+        welcome=new TextView(this); welcome.setTextColor(Color.WHITE); welcome.setTextSize(16); welcome.setGravity(Gravity.CENTER); welcome.setPadding(dp(24),dp(20),dp(24),0);
+        welcome.setText(rom.isFile()?"Starting PalmOS…":"Tap the menu to open a rePalm ROM.");
+        splash.addView(welcome,new LinearLayout.LayoutParams(-1,-2)); root.addView(splash,new FrameLayout.LayoutParams(-1,-1));
         menu=new Button(this); menu.setText("⋮"); menu.setTextSize(22); menu.setTextColor(Color.WHITE); menu.setBackgroundColor(0x88303942); menu.setPadding(0,0,0,0);
         menu.setContentDescription("PalmOS controls"); FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.TOP|Gravity.RIGHT); mp.setMargins(0,dp(4),dp(4),0); root.addView(menu,mp);
         menu.setOnClickListener(v->showMenu()); setContentView(root); updateUi(); immersive();
@@ -137,7 +154,7 @@ public final class MainActivity extends Activity {
         if(rom.isFile() && !booted) startGuest();
     }
     private int dp(int value) { return Math.round(value*getResources().getDisplayMetrics().density); }
-    private void updateUi() { welcome.setVisibility(booted?View.GONE:View.VISIBLE); menu.setEnabled(!busy); }
+    private void updateUi() { splash.setVisibility(booted&&firstFrame?View.GONE:View.VISIBLE); menu.setEnabled(!busy); }
     private void immersive() {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
@@ -164,11 +181,56 @@ public final class MainActivity extends Activity {
                 message(fast?"Fast mode: higher CPU load":"Balanced performance");
             });
         }
+        add(labels,actions,"Palm lock-screen wallpaper",this::showWallpaperMenu);
         add(labels,actions,"Wi-Fi and downloads",this::showNetworkMenu);
         add(labels,actions,hostBattery,()->message(hostBattery));
         add(labels,actions,"Android apps",this::showAndroidApps);
         add(labels,actions,"Android settings / default Home",()->{ try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch(Exception e) { message("Settings unavailable"); } });
         new AlertDialog.Builder(this).setTitle("PalmOS controls").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
+    }
+    private void showWallpaperMenu() {
+        if(wallpaperApplying){message("Wallpaper is being applied");return;}
+        ImageView preview=new ImageView(this); preview.setBackgroundColor(Color.BLACK);
+        preview.setImageResource(getApplicationInfo().icon); preview.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        preview.setAdjustViewBounds(true); preview.setMaxHeight(dp(190));
+        preview.setPadding(dp(24),dp(20),dp(24),dp(20));
+        preview.setContentDescription("Palm medallion on black");
+        String explanation=Build.VERSION.SDK_INT>=24
+            ?"Apply the Palm medallion to the Android lock screen. Your Home wallpaper and unlock security will not change."
+            :"Android 4.4 uses a shared system wallpaper. This also changes the Android Home wallpaper. Some Dell lock screens may use a separate background. Your PIN, pattern and unlock controls will not change.";
+        new AlertDialog.Builder(this).setTitle("Palm lock-screen wallpaper").setMessage(explanation)
+            .setView(preview).setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,i)->applyPalmWallpaper()).show();
+    }
+    private void applyPalmWallpaper() {
+        if(wallpaperApplying)return;
+        wallpaperApplying=true;
+        DisplayMetrics metrics=new DisplayMetrics(); getWindowManager().getDefaultDisplay().getRealMetrics(metrics);
+        final int screenWidth=metrics.widthPixels, screenHeight=metrics.heightPixels;
+        new Thread(()->{
+            Bitmap art=null, wallpaper=null;
+            try {
+                WallpaperManager manager=WallpaperManager.getInstance(getApplicationContext());
+                boolean separateLock=Build.VERSION.SDK_INT>=24;
+                int width=Math.min(2048,Math.max(screenWidth,separateLock?screenWidth:manager.getDesiredMinimumWidth()));
+                int height=Math.min(2048,Math.max(screenHeight,separateLock?screenHeight:manager.getDesiredMinimumHeight()));
+                if(width<=0||height<=0)throw new IOException("Invalid wallpaper size");
+                art=BitmapFactory.decodeResource(getResources(),getApplicationInfo().icon);
+                if(art==null)throw new IOException("Wallpaper artwork unavailable");
+                wallpaper=Bitmap.createBitmap(width,height,Bitmap.Config.ARGB_8888);
+                Canvas canvas=new Canvas(wallpaper); canvas.drawColor(Color.BLACK);
+                int size=Math.round(.62f*Math.min(Math.min(screenWidth,screenHeight),Math.min(width,height)));
+                int left=(width-size)/2, top=(height-size)/2;
+                canvas.drawBitmap(art,null,new Rect(left,top,left+size,top+size),new Paint(Paint.ANTI_ALIAS_FLAG|Paint.FILTER_BITMAP_FLAG));
+                if(separateLock)manager.setBitmap(wallpaper,null,true,WallpaperManager.FLAG_LOCK);
+                else manager.setBitmap(wallpaper);
+                message(separateLock?"Palm lock-screen wallpaper applied":"Palm system wallpaper applied; check your lock screen");
+            }catch(Exception e){message("Wallpaper failed: "+e.getMessage());}
+            catch(OutOfMemoryError e){message("Not enough memory to apply wallpaper");}
+            finally {
+                if(art!=null)art.recycle(); if(wallpaper!=null)wallpaper.recycle();
+                runOnUiThread(()->wallpaperApplying=false);
+            }
+        },"Palm wallpaper").start();
     }
     private static void add(List<String> labels,List<Runnable> actions,String label,Runnable action) { labels.add(label); actions.add(action); }
     private File profileRom(boolean small) {return new File(getFilesDir(),small?"guest-compact.rom":"guest.rom");}
@@ -425,6 +487,7 @@ public final class MainActivity extends Activity {
         if(request==ROM_REQUEST && booted) return;
         if(request==APP_REQUEST && !booted) return;
         if(request==CARD_REQUEST && (!booted || mounted)) return;
+        if(request==ROM_REQUEST)welcome.setText("Starting PalmOS…");
         busy=true; updateUi();
         WORKER.post(()->{
             File tmp=new File(getFilesDir(),"import.tmp");
@@ -433,7 +496,7 @@ public final class MainActivity extends Activity {
                 if(request==ROM_REQUEST) { if(!tmp.renameTo(rom))throw new IOException("Cannot store ROM"); bootGuest(); }
                 else if(request==CARD_REQUEST) storeCard(tmp);
                 else {int code=Core.install(tmp.getAbsolutePath());message(code==0?"Palm application installed":code==1?"Installed; guest reports reset required":"Install failed (code "+code+")"); if(code>=0)saveOnWorker(false);}
-            }catch(Exception e){message("Import failed: "+e.getMessage());}
+            }catch(Exception e){message("Import failed: "+e.getMessage());if(request==ROM_REQUEST)runOnUiThread(()->welcome.setText("Tap the menu to retry opening a rePalm ROM."));}
             finally{tmp.delete();runOnUiThread(()->{busy=false;updateUi();});}
         });
     }
@@ -508,7 +571,7 @@ public final class MainActivity extends Activity {
         private final Bitmap screen=Bitmap.createBitmap(WIDTH,HEIGHT,Bitmap.Config.ARGB_8888);
         private final Rect viewport=new Rect();private final Paint paint=new Paint();private boolean touching; private Runnable pendingMove;
         Display(){super(MainActivity.this);screen.eraseColor(Color.BLACK);setKeepScreenOn(true);}
-        void update(int[] pixels,int first,int last){if(first>=0&&first<=last&&last<HEIGHT){screen.setPixels(pixels,first*WIDTH,WIDTH,0,first,WIDTH,last-first+1);invalidate();}}
+        boolean update(int[] pixels,int first,int last){if(first>=0&&first<=last&&last<HEIGHT){screen.setPixels(pixels,first*WIDTH,WIDTH,0,first,WIDTH,last-first+1);invalidate();return true;}return false;}
         @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){float scale=Math.min(w/(float)WIDTH,h/(float)HEIGHT);int sw=Math.round(WIDTH*scale),sh=Math.round(HEIGHT*scale);viewport.set((w-sw)/2,(h-sh)/2,(w+sw)/2,(h+sh)/2);}
         @Override protected void onDraw(Canvas c){c.drawColor(Color.BLACK);c.drawBitmap(screen,null,viewport,paint);}
         @Override public boolean onTouchEvent(MotionEvent e){

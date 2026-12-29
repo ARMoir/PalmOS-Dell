@@ -37,5 +37,5 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: PalmOS-Dell-x86-debug
-          path: android-build/output/PalmOS-Dell-0.3.1-x86-debug.apk
+          path: android-build/output/PalmOS-Dell-0.3.2-x86-debug.apk
           if-no-files-found: error
