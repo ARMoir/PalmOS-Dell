@@ -14,7 +14,7 @@ jar cf "$build/classes.jar" -C "$build/java" .
 "$bt/d8" --min-api 19 --lib "$jarfile" --output "$build/dex" "$build/classes.jar"
 python3 - <<'PY'
 from pathlib import Path
-s=Path('app/src/main/AndroidManifest.xml').read_text().replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">','<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.palmosdell" android:versionCode="1" android:versionName="0.1.0">\n    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />')
+s=Path('app/src/main/AndroidManifest.xml').read_text().replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">','<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.palmosdell.launcher" android:versionCode="2" android:versionName="0.2.0">\n    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />')
 Path('android-build/package/AndroidManifest.xml').write_text(s)
 PY
 cp "$build/libpalmcore.so" "$build/package/lib/x86/"
@@ -32,11 +32,12 @@ with ZipFile('android-build/unsigned.apk','a') as z:
   z.write(p/f,f,compress_type=ZIP_STORED if f.endswith('.so') else ZIP_DEFLATED)
 PY
 "$bt/zipalign" -f -p 4 "$build/unsigned.apk" "$build/aligned.apk"
-if [ ! -f "$build/debug.p12" ]; then
-  keytool -genkeypair -keystore "$build/debug.p12" -storepass android -keypass android -alias androiddebugkey -dname 'CN=PalmOS Dell development build' -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12
+keystore="${PALMOS_SIGNING_KEYSTORE:-$build/debug.p12}"
+if [ ! -f "$keystore" ]; then
+  keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey -dname 'CN=PalmOS Dell development build' -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12
 fi
-apk="$build/output/PalmOS-Dell-0.1.0-x86-debug.apk"
-"$bt/apksigner" sign --ks "$build/debug.p12" --ks-pass pass:android --key-pass pass:android --min-sdk-version 19 --out "$apk" "$build/aligned.apk"
+apk="$build/output/PalmOS-Dell-0.2.0-x86-debug.apk"
+"$bt/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --min-sdk-version 19 --out "$apk" "$build/aligned.apk"
 "$bt/apksigner" verify --min-sdk-version 19 --verbose "$apk"
 "$bt/aapt" dump badging "$apk" | tee "$build/badging.txt"
 grep -F "sdkVersion:'19'" "$build/badging.txt"

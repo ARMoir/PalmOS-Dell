@@ -3,12 +3,15 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v javac)")")")}" 
 cmake -S app/src/main/cpp -B host-build -DCMAKE_BUILD_TYPE=Release
-cmake --build host-build --parallel 2
+cmake --build host-build --parallel "${BUILD_JOBS:-4}"
 mkdir -p host-build/classes
-javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java tools/HostCheck.java tools/PvCheck.java
+javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HostCheck
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.PvCheck "$fixture"
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.PvCheck "$fixture"
+
+java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardCheck "$fixture"
+java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardCheck "$fixture"

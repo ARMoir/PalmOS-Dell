@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
+#include "sdcard.h"
 #include <fstream>
 #include <memory>
 #include <string>
@@ -23,6 +25,8 @@ constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=64u<<20;
 constexpr DisplayMode MODE=DisplayMode::mode_480x720;
 // Upstream SoC has no complete teardown; use exactly one guest per process.
 SocPV* soc=nullptr;
+AudioQueue* audio=nullptr;
+constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
 std::vector<uint8_t> rom;
 std::vector<jint> pixels(W*H, static_cast<jint>(0xff000000));
@@ -38,8 +42,24 @@ bool read(const std::string& name,std::vector<uint8_t>& data,size_t limit) {
     data.resize(static_cast<size_t>(n)); f.seekg(0);
     return static_cast<bool>(f.read(reinterpret_cast<char*>(data.data()),n));
 }
+bool writeAtomic(const std::string& dest,const void* bytes,size_t size) {
+    std::string tmp=dest+".tmp";
+    std::ofstream f(tmp,std::ios::binary|std::ios::trunc);
+    f.write(static_cast<const char*>(bytes),size); f.close();
+    if(!f || std::rename(tmp.c_str(),dest.c_str())!=0) { std::remove(tmp.c_str()); return false; }
+    return true;
 }
-extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jclass,jstring romPath,jstring statePath) {
+bool loadCard(const std::string& file,const std::string& id) {
+    if(file.empty() || id.empty() || sdCardInitialized()) return false;
+    std::ifstream f(file,std::ios::binary|std::ios::ate);
+    if(!f) return false;
+    auto n=f.tellg(); if(n<=0 || static_cast<uint64_t>(n)>MAX_CARD || n%SD_SECTOR_SIZE) return false;
+    auto size=static_cast<size_t>(n);
+    void* data=malloc(size); if(!data) return false;
+    f.seekg(0); if(!f.read(static_cast<char*>(data),size)) { free(data); return false; }
+    sdCardInitializeWithData(size/SD_SECTOR_SIZE,data,id.c_str()); return true;
+}
+int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId) {
     if(soc) { soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
     // Guard the upstream ROM parser against a truncated card header.
@@ -50,9 +70,11 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jcl
     RomInfo5 info(rom.data(),rom.size());
     if(!info.IsValid() || info.GetDeviceType()!=DeviceType5::deviceTypePV) { rom.clear(); return -2; }
     soc=new SocPV(RAM,rom.data(),rom.size(),MODE,-1);
-    soc->SetAudioQueue(audioQueueCreate(8192));
+    audio=audioQueueCreate(8192);
+    soc->SetAudioQueue(audio);
     soc->SetPcmOutputEnabled(false);
     int result=0;
+    if(!cardFile.empty() && !loadCard(cardFile,cardId)) result=2;
     std::vector<uint8_t> saved;
     if(read(path(env,statePath),saved,MAX_SESSION)) {
         SessionFile5 s;
@@ -63,12 +85,51 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jcl
             if(!soc->Load(s.GetSavestateSize(),const_cast<void*>(s.GetSavestate()))) { soc->Reset(); result=1; }
         } else result=1;
     }
-    loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(80); loop->SetCyclesPerSecondLimit(100000000);
+    if(soc->SdInserted()) {
+        if(!soc->SdRemount()) { result=2; if(sdCardInitialized()) soc->SdInsert(); }
+    } else if(sdCardInitialized()) soc->SdInsert();
+    loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(90); loop->SetCyclesPerSecondLimit(100000000);
     soc->SetFramebufferDirty(); return result;
 }
-extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_tick(JNIEnv* env,jclass) {
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jclass,jstring romPath,jstring statePath) {
+    return startGuest(env,romPath,statePath,"","");
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startWithCard(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id) {
+    return startGuest(env,rom,state,path(env,card),path(env,id));
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_refresh(JNIEnv*,jclass) { if(soc) soc->SetFramebufferDirty(); }
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_audioEnabled(JNIEnv*,jclass,jboolean enabled) {
+    if(!soc) return;
+    soc->SetPcmOutputEnabled(enabled); if(!enabled) audioQueueClear(audio);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_takeAudio(JNIEnv* env,jclass,jshortArray out) {
+    if(!audio || !out) return 0;
+    uint32_t samples[1024]; jshort stereo[2048];
+    size_t count=audioQueuePopChunk(audio,samples,std::min<size_t>(1024,env->GetArrayLength(out)/2));
+    for(size_t i=0;i<count;i++) { stereo[i*2]=static_cast<jshort>(samples[i]&0xffff); stereo[i*2+1]=static_cast<jshort>(samples[i]>>16); }
+    if(count) env->SetShortArrayRegion(out,0,count*2,stereo);
+    return count*2;
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_mountCard(JNIEnv* env,jclass,jstring file,jstring id) {
+    if(!soc || soc->SdInserted() || !loadCard(path(env,file),path(env,id))) return JNI_FALSE;
+    soc->SdInsert(); return JNI_TRUE;
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_cardMounted(JNIEnv*,jclass) { return soc && soc->SdInserted(); }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_saveCard(JNIEnv* env,jclass,jstring file) {
+    if(!sdCardInitialized() || !sdCardIsDirty()) return JNI_TRUE;
+    auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE;
+    sdCardSetDirty(false); return JNI_TRUE;
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_ejectCard(JNIEnv* env,jclass,jstring file) {
+    if(!soc || !sdCardInitialized()) return JNI_TRUE;
+    if(sdCardIsDirty()) { auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE; }
+    soc->SdEject(); sdCardReset(); return JNI_TRUE;
+}
+extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_step(JNIEnv* env,jclass,jboolean render) {
     if(!soc) return nullptr;
     loop->Cycle(timestampUsec());
+    if(!render) return nullptr;
     uint32_t first=0,last=0; auto* frame=soc->GetPendingFrame(first,last);
     if(!frame) return nullptr;
     if(first<=last && last<H) {
@@ -79,6 +140,7 @@ extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_tick(JNIEnv* env
     if(result) env->SetIntArrayRegion(result,0,pixels.size(),pixels.data());
     return result;
 }
+extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_tick(JNIEnv* env,jclass cls) { return Java_com_palmosdell_Core_step(env,cls,JNI_TRUE); }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_pen(JNIEnv*,jclass,jint x,jint y,jboolean down) {
     if(!soc) return;
     if(down) soc->PenDown(std::max(0,std::min(W-1,x)),std::max(0,std::min(H-1,y))); else soc->PenUp();
@@ -98,9 +160,5 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_save(JNIEnv* env,
     session.SetDeviceType(static_cast<int>(DeviceType5::deviceTypePV)).SetDisplayMode(static_cast<int>(MODE)).SetRamSize(RAM)
         .SetNor(rom.size(),rom.data()).SetMemory(mem.size,mem.data).SetSavestate(state.size,state.data);
     if(!session.Serialize()) return JNI_FALSE;
-    std::string dest=path(env,file), tmp=dest+".tmp";
-    std::ofstream f(tmp,std::ios::binary|std::ios::trunc);
-    f.write(static_cast<const char*>(session.GetSerializedSession()),session.GetSerializedSessionSize()); f.close();
-    if(!f || std::rename(tmp.c_str(),dest.c_str())!=0) { std::remove(tmp.c_str()); return JNI_FALSE; }
-    return JNI_TRUE;
+    return writeAtomic(path(env,file),session.GetSerializedSession(),session.GetSerializedSessionSize());
 }

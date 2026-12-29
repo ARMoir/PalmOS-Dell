@@ -3,7 +3,16 @@ package com.palmosdell;
 final class Core {
     static { System.loadLibrary("palmcore"); }
     static native int start(String romPath, String statePath);
+    static native int startWithCard(String romPath,String statePath,String cardPath,String cardId);
+    static native void refresh();
+    static native void audioEnabled(boolean enabled);
+    static native int takeAudio(short[] samples);
+    static native boolean mountCard(String path,String id);
+    static native boolean cardMounted();
+    static native boolean saveCard(String path);
+    static native boolean ejectCard(String path);
     static native int[] tick();
+    static native int[] step(boolean render);
     static native void pen(int x,int y,boolean down);
     static native void key(int key,boolean down);
     static native int install(String path);
