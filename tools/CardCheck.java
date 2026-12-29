@@ -20,8 +20,10 @@ public class CardCheck {
         short[] pcm=new short[2048];int n=Core.takeAudio(pcm);if(n<0||n>pcm.length||n%2!=0)throw new AssertionError("bad PCM count");
         Core.audioEnabled(false);
         if(!Core.saveCard(card.getAbsolutePath())||!Core.save(dir.resolve("card.session").toString()))throw new AssertionError("save");
+        File rescue=dir.resolve("rescue.img").toFile();
+        if(!Core.snapshotCard(rescue.getAbsolutePath())||rescue.length()!=card.length())throw new AssertionError("rescue snapshot");
         if(!Core.ejectCard(card.getAbsolutePath())||Core.cardMounted())throw new AssertionError("eject");
         if(!Core.mountCard(card.getAbsolutePath(),"synthetic-card")||!Core.cardMounted())throw new AssertionError("remount");
-        System.out.println("FAT16 image, mount, save/restore, eject/remount and PCM queue contract passed");
+        System.out.println("FAT16 image, mount, save/restore, rescue, eject/remount and PCM queue contract passed");
     }
 }

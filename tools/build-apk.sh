@@ -14,7 +14,7 @@ jar cf "$build/classes.jar" -C "$build/java" .
 "$bt/d8" --min-api 19 --lib "$jarfile" --output "$build/dex" "$build/classes.jar"
 python3 - <<'PY'
 from pathlib import Path
-s=Path('app/src/main/AndroidManifest.xml').read_text().replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">','<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.palmosdell.launcher" android:versionCode="2" android:versionName="0.2.0">\n    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />')
+s=Path('app/src/main/AndroidManifest.xml').read_text().replace('<manifest xmlns:android="http://schemas.android.com/apk/res/android">','<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.palmosdell.launcher" android:versionCode="3" android:versionName="0.3.0">\n    <uses-sdk android:minSdkVersion="19" android:targetSdkVersion="28" />')
 Path('android-build/package/AndroidManifest.xml').write_text(s)
 PY
 cp "$build/libpalmcore.so" "$build/package/lib/x86/"
@@ -36,7 +36,7 @@ keystore="${PALMOS_SIGNING_KEYSTORE:-$build/debug.p12}"
 if [ ! -f "$keystore" ]; then
   keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey -dname 'CN=PalmOS Dell development build' -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12
 fi
-apk="$build/output/PalmOS-Dell-0.2.0-x86-debug.apk"
+apk="$build/output/PalmOS-Dell-0.3.0-x86-debug.apk"
 "$bt/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --min-sdk-version 19 --out "$apk" "$build/aligned.apk"
 "$bt/apksigner" verify --min-sdk-version 19 --verbose "$apk"
 "$bt/aapt" dump badging "$apk" | tee "$build/badging.txt"

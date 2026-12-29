@@ -5,6 +5,8 @@
 #include <cstring>
 #include <cstdlib>
 #include "sdcard.h"
+#include "patch_dispatch.h"
+#include "CPU.h"
 #include <fstream>
 #include <memory>
 #include <string>
@@ -24,7 +26,36 @@ constexpr uint32_t RAM=32u<<20;
 constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=64u<<20;
 constexpr DisplayMode MODE=DisplayMode::mode_480x720;
 // Upstream SoC has no complete teardown; use exactly one guest per process.
-SocPV* soc=nullptr;
+// Only documented SysBatteryInfo read calls are patched; leave guest writes and
+// private HAL layouts alone. ARM arguments 5-7 are spilled to the caller stack.
+struct HostBattery {
+    int percent=-1, millivolts=0;
+    bool plugged=false;
+} battery;
+void batteryTail(void* ctx,uint32_t syscall,const uint32_t* args,uint32_t* regs) {
+    if(args[0] || battery.percent<0) return;
+    auto* cpu=static_cast<ArmCpu*>(ctx);
+    uint32_t pluggedP=0, percentP=0;
+    if(cpuMemOpExternal(cpu,&pluggedP,args[13]+4,4,false) && pluggedP) {
+        uint8_t plugged=battery.plugged?1:0;
+        cpuMemOpExternal(cpu,&plugged,pluggedP,1,true);
+    }
+    if(syscall==0x87d8 && cpuMemOpExternal(cpu,&percentP,args[13]+8,4,false) && percentP) {
+        uint8_t percent=static_cast<uint8_t>(battery.percent);
+        cpuMemOpExternal(cpu,&percent,percentP,1,true);
+    }
+    if(battery.millivolts>=3000 && battery.millivolts<=4500)
+        regs[0]=static_cast<uint32_t>(battery.millivolts/10);
+}
+class DellPV final : public SocPV {
+public:
+    using SocPV::SocPV;
+    void InstallHostPatches() {
+        patchDispatchAddPatch(patchDispatch,0x87d8,nullptr,batteryTail,GetCpu());
+        patchDispatchAddPatch(patchDispatch,0x87dc,nullptr,batteryTail,GetCpu());
+    }
+};
+DellPV* soc=nullptr;
 AudioQueue* audio=nullptr;
 constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
@@ -69,7 +100,8 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     }
     RomInfo5 info(rom.data(),rom.size());
     if(!info.IsValid() || info.GetDeviceType()!=DeviceType5::deviceTypePV) { rom.clear(); return -2; }
-    soc=new SocPV(RAM,rom.data(),rom.size(),MODE,-1);
+    soc=new DellPV(RAM,rom.data(),rom.size(),MODE,-1);
+    soc->InstallHostPatches();
     audio=audioQueueCreate(8192);
     soc->SetAudioQueue(audio);
     soc->SetPcmOutputEnabled(false);
@@ -88,7 +120,7 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     if(soc->SdInserted()) {
         if(!soc->SdRemount()) { result=2; if(sdCardInitialized()) soc->SdInsert(); }
     } else if(sdCardInitialized()) soc->SdInsert();
-    loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(90); loop->SetCyclesPerSecondLimit(100000000);
+    loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(93); loop->SetCyclesPerSecondLimit(100000000);
     soc->SetFramebufferDirty(); return result;
 }
 }
@@ -116,6 +148,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_mountCard(JNIEnv*
     soc->SdInsert(); return JNI_TRUE;
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_cardMounted(JNIEnv*,jclass) { return soc && soc->SdInserted(); }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_snapshotCard(JNIEnv* env,jclass,jstring file) {
+    if(!sdCardInitialized()) return JNI_FALSE;
+    auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE;
+    sdCardSetDirty(false); return JNI_TRUE;
+}
 extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_saveCard(JNIEnv* env,jclass,jstring file) {
     if(!sdCardInitialized() || !sdCardIsDirty()) return JNI_TRUE;
     auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE;
@@ -125,6 +162,30 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_ejectCard(JNIEnv*
     if(!soc || !sdCardInitialized()) return JNI_TRUE;
     if(sdCardIsDirty()) { auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE; }
     soc->SdEject(); sdCardReset(); return JNI_TRUE;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_battery(JNIEnv*,jclass,jint percent,jint millivolts,jboolean plugged) {
+    battery.percent=percent>=0 && percent<=100?percent:-1;
+    battery.millivolts=millivolts; battery.plugged=plugged;
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_performance(JNIEnv*,jclass,jboolean fast) {
+    if(!loop) return;
+    loop->SetMaxLoad(fast?97:93);
+    loop->SetCyclesPerSecondLimit(fast?180000000:100000000);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_stepInto(JNIEnv* env,jclass,jintArray out) {
+    if(!soc) return -1;
+    loop->Cycle(timestampUsec());
+    if(!out || env->GetArrayLength(out)<W*H) return -1;
+    uint32_t first=0,last=0; auto* frame=soc->GetPendingFrame(first,last);
+    if(!frame || first>last || last>=H) return -1;
+    size_t start=first*W,end=(last+1)*W;
+    for(size_t i=start;i<end;i++) {
+        uint32_t p=frame[i]; pixels[i]=static_cast<jint>(0xff000000u|((p&0xff)<<16)|(p&0xff00)|((p>>16)&0xff));
+    }
+    env->SetIntArrayRegion(out,start,end-start,pixels.data()+start);
+    if(env->ExceptionCheck()) return -1;
+    soc->ResetPendingFrame();
+    return static_cast<jint>((first<<16)|last);
 }
 extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_step(JNIEnv* env,jclass,jboolean render) {
     if(!soc) return nullptr;
@@ -162,3 +223,11 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_save(JNIEnv* env,
     if(!session.Serialize()) return JNI_FALSE;
     return writeAtomic(path(env,file),session.GetSerializedSession(),session.GetSerializedSessionSize());
 }
+#ifndef __ANDROID__
+// Host regression test only: inspect a synthetic guest's result words.
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_HardwareCheck_readWord(JNIEnv*,jclass,jint address) {
+    uint32_t value=0;
+    if(!soc || !cpuMemOpExternal(soc->GetCpu(),&value,static_cast<uint32_t>(address),4,false)) return -1;
+    return static_cast<jint>(value);
+}
+#endif

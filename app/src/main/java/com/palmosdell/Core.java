@@ -9,8 +9,12 @@ final class Core {
     static native int takeAudio(short[] samples);
     static native boolean mountCard(String path,String id);
     static native boolean cardMounted();
+    static native boolean snapshotCard(String path);
     static native boolean saveCard(String path);
     static native boolean ejectCard(String path);
+    static native void battery(int percent,int millivolts,boolean plugged);
+    static native void performance(boolean fast);
+    static native int stepInto(int[] pixels);
     static native int[] tick();
     static native int[] step(boolean render);
     static native void pen(int x,int y,boolean down);
