@@ -21,10 +21,10 @@
 #include "session/session_file5.h"
 
 namespace {
-constexpr int W=480, H=720;
+int W=480, H=720;
 constexpr uint32_t RAM=32u<<20;
 constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=64u<<20;
-constexpr DisplayMode MODE=DisplayMode::mode_480x720;
+DisplayMode MODE=DisplayMode::mode_480x720;
 // Upstream SoC has no complete teardown; use exactly one guest per process.
 // Only documented SysBatteryInfo read calls are patched; leave guest writes and
 // private HAL layouts alone. ARM arguments 5-7 are spilled to the caller stack.
@@ -90,8 +90,8 @@ bool loadCard(const std::string& file,const std::string& id) {
     f.seekg(0); if(!f.read(static_cast<char*>(data),size)) { free(data); return false; }
     sdCardInitializeWithData(size/SD_SECTOR_SIZE,data,id.c_str()); return true;
 }
-int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId) {
-    if(soc) { soc->SetFramebufferDirty(); return 0; }
+int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720) {
+    if(soc) { if(MODE!=mode)return -3; soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
     // Guard the upstream ROM parser against a truncated card header.
     if(rom.size()<0xac || rom.size()%4) { rom.clear(); return -2; }
@@ -100,6 +100,10 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     }
     RomInfo5 info(rom.data(),rom.size());
     if(!info.IsValid() || info.GetDeviceType()!=DeviceType5::deviceTypePV) { rom.clear(); return -2; }
+    MODE=mode;
+    auto display=deviceConfigurationDisplayConfigForMode(MODE);
+    W=display.width;H=display.height;
+    pixels.assign(W*H,static_cast<jint>(0xff000000));
     soc=new DellPV(RAM,rom.data(),rom.size(),MODE,-1);
     soc->InstallHostPatches();
     audio=audioQueueCreate(8192);
@@ -129,6 +133,9 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jcl
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startWithCard(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id) {
     return startGuest(env,rom,state,path(env,card),path(env,id));
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startProfile(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id,jboolean compact) {
+    return startGuest(env,rom,state,path(env,card),path(env,id),compact?DisplayMode::mode_320x480:DisplayMode::mode_480x720);
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_refresh(JNIEnv*,jclass) { if(soc) soc->SetFramebufferDirty(); }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_audioEnabled(JNIEnv*,jclass,jboolean enabled) {
@@ -208,6 +215,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_pen(JNIEnv*,jclass,ji
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_key(JNIEnv*,jclass,jint key,jboolean down) {
     if(soc && key>=1 && key<=10) { if(down) soc->KeyDown(static_cast<KeyId>(key)); else soc->KeyUp(static_cast<KeyId>(key)); }
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_tapKey(JNIEnv*,jclass,jint key) {
+    if(soc && (key==5 || key==6)) {
+        // Upstream drains one key event per 30Hz guest event tick. Queue
+        // both halves together: Android wall-time delays cannot extend a tap.
+        soc->KeyDown(static_cast<KeyId>(key));soc->KeyUp(static_cast<KeyId>(key));
+    }
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_install(JNIEnv* env,jclass,jstring file) {
     if(!soc || !systemStateIsUiInitialized(soc->GetSystemState())) return -7;

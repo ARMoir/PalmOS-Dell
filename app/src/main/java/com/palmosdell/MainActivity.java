@@ -54,7 +54,13 @@ import java.util.HashSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
-    static final int WIDTH=480, HEIGHT=720, ROM_REQUEST=1, APP_REQUEST=2, CARD_REQUEST=3, EXPORT_CARD=4;
+    static final int ROM_REQUEST=1, APP_REQUEST=2, CARD_REQUEST=3, EXPORT_CARD=4;
+    private int WIDTH=480, HEIGHT=720;
+    private boolean compact, switchingProfile;
+    private volatile boolean limitRefresh=true;
+    private long lastFrameAttempt;
+    private final VolumeTap volumeTap=new VolumeTap();
+    private SharedPreferences profilePrefs;
     private static final HandlerThread EMULATOR=new HandlerThread("PalmOS emulation");
     static { EMULATOR.start(); }
     private static final Handler WORKER=new Handler(EMULATOR.getLooper());
@@ -64,7 +70,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean frameQueued=new AtomicBoolean();
     private File rom,state,internalCard;
     private volatile File card;
-    private final int[] frameBuffer=new int[WIDTH*HEIGHT];
+    private int[] frameBuffer;
     private boolean fastMode;
     private volatile String hostBattery="Battery unavailable";
     private boolean mediaReceiverRegistered;
@@ -91,7 +97,9 @@ public final class MainActivity extends Activity {
         public void run() {
             if(!running || !booted) return;
             long begin=SystemClock.uptimeMillis();
-            int dirty=Core.stepInto(frameQueued.get()?null:frameBuffer);
+            boolean render=!frameQueued.get() && (!limitRefresh||begin-lastFrameAttempt>=32);
+            if(render)lastFrameAttempt=begin;
+            int dirty=Core.stepInto(render?frameBuffer:null);
             if(dirty>=0 && frameQueued.compareAndSet(false,true)) runOnUiThread(()->{
                 try { if(running) display.update(frameBuffer,dirty>>>16,dirty&0xffff); } finally { frameQueued.set(false); }
             });
@@ -102,10 +110,15 @@ public final class MainActivity extends Activity {
     };
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
-        prefs=getSharedPreferences("palm-settings",MODE_PRIVATE);
+        profilePrefs=getSharedPreferences("palm-profile",MODE_PRIVATE);
+        compact=profilePrefs.getBoolean("compact",false);
+        WIDTH=compact?320:480; HEIGHT=compact?480:720;
+        frameBuffer=new int[WIDTH*HEIGHT];
+        prefs=getSharedPreferences(compact?"palm-settings-compact":"palm-settings",MODE_PRIVATE);
+        limitRefresh=prefs.getBoolean("limitRefresh",true);
         audioWanted=prefs.getBoolean("audio",true); volumeNavigation=prefs.getBoolean("volumeNav",true);
-        rom=new File(getFilesDir(),"guest.rom"); state=new File(getFilesDir(),"guest.session");
-        internalCard=new File(getFilesDir(),"card.img"); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
+        rom=profileRom(compact); state=new File(getFilesDir(),compact?"guest-compact.session":"guest.session");
+        internalCard=new File(getFilesDir(),compact?"card-compact.img":"card.img"); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
         fastMode=prefs.getBoolean("fastMode",false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -133,13 +146,18 @@ public final class MainActivity extends Activity {
         if(busy){message("Operation in progress");return;}
         List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
         if(!booted) add(labels,actions,"Open ROM",()->pick(ROM_REQUEST));
+        add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
         if(booted) {
             add(labels,actions,"Install PRC / PDB",()->pick(APP_REQUEST));
             add(labels,actions,"Save session",()->saveGuest(true));
             add(labels,actions,"Palm hardware keys",this::showKeys);
             add(labels,actions,audioWanted?"Mute audio":"Enable audio",()->{audioWanted=!audioWanted; prefs.edit().putBoolean("audio",audioWanted).apply(); syncAudio();});
-            add(labels,actions,volumeNavigation?"Volume buttons: Palm navigation (change)":"Volume buttons: Android volume (change)",()->{volumeNavigation=!volumeNavigation; prefs.edit().putBoolean("volumeNav",volumeNavigation).apply(); message(volumeNavigation?"Volume buttons now navigate PalmOS":"Volume buttons now control Android audio");});
+            add(labels,actions,volumeNavigation?"Volume buttons: Palm navigation (change)":"Volume buttons: Android volume (change)",()->{volumeTap.reset();volumeNavigation=!volumeNavigation; prefs.edit().putBoolean("volumeNav",volumeNavigation).apply(); message(volumeNavigation?"Volume buttons now navigate PalmOS":"Volume buttons now control Android audio");});
             add(labels,actions,"SD card / microSD",this::showCardMenu);
+            add(labels,actions,limitRefresh?"Display refresh: 30 fps (switch)":"Display refresh: 60 fps (switch)",()->{
+                limitRefresh=!limitRefresh;prefs.edit().putBoolean("limitRefresh",limitRefresh).apply();
+                message(limitRefresh?"30 fps rendering (CPU emulation unchanged)":"60 fps rendering");
+            });
             add(labels,actions,fastMode?"Performance: fast (change)":"Performance: balanced (change)",()->{
                 fastMode=!fastMode; prefs.edit().putBoolean("fastMode",fastMode).apply();
                 final boolean fast=fastMode; WORKER.post(()->Core.performance(fast));
@@ -153,6 +171,39 @@ public final class MainActivity extends Activity {
         new AlertDialog.Builder(this).setTitle("PalmOS controls").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
     }
     private static void add(List<String> labels,List<Runnable> actions,String label,Runnable action) { labels.add(label); actions.add(action); }
+    private File profileRom(boolean small) {return new File(getFilesDir(),small?"guest-compact.rom":"guest.rom");}
+    private String externalImageName(){return compact?"palm-card-compact.img":"palm-card.img";}
+    private void showProfileMenu() {
+        String target=compact?"480 × 720 (original)":"320 × 480 (faster)";
+        new AlertDialog.Builder(this).setTitle("Switch display profile?").setMessage(
+            "Switch to "+target+". Each profile has its own PalmOS session, apps and SD image. Your current session will be saved. If the other profile has no ROM, the current ROM will be copied. PalmOS Dell will close; reopen it to continue.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Save and switch",(d,i)->switchProfile()).show();
+    }
+    private void switchProfile() {
+        if(busy||switchingProfile)return;
+        busy=true;switchingProfile=true;updateUi();volumeTap.reset();
+        boolean target=!compact;
+        running=false;WORKER.removeCallbacks(tick);syncAudio();
+        WORKER.post(()->{
+            try {
+                if(booted && !saveOnWorker(false))throw new IOException("Current session or card could not be saved");
+                File dest=profileRom(target);
+                if(!dest.isFile()&&rom.isFile()) {
+                    File tmp=new File(getFilesDir(),"profile-rom.tmp");
+                    try(FileInputStream in=new FileInputStream(rom);FileOutputStream out=new FileOutputStream(tmp)) {
+                        if(transfer(in,out,16L*1024*1024)==0)throw new IOException("Empty ROM");
+                        out.getFD().sync();
+                    }catch(IOException e){tmp.delete();throw e;}
+                    if(!tmp.renameTo(dest)){tmp.delete();throw new IOException("Unable to copy ROM to alternate profile");}
+                }
+                if(!profilePrefs.edit().putBoolean("compact",target).commit())throw new IOException("Cannot save profile selection");
+                runOnUiThread(()->{finish();android.os.Process.killProcess(android.os.Process.myPid());});
+            }catch(Exception e){
+                message("Profile switch failed: "+e.getMessage());
+                runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});
+            }
+        });
+    }
     private void showNetworkMenu() {
         ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
         NetworkInfo active=cm==null?null:cm.getActiveNetworkInfo();
@@ -234,10 +285,10 @@ public final class MainActivity extends Activity {
     private boolean cardAvailable() {
         File selected=card;
         if(selected.equals(internalCard))return true;
-        for(File dir:externalDirs()) if(dir!=null && selected.equals(new File(dir,"palm-card.img")) && dir.isDirectory() && dir.canWrite())return true;
+        for(File dir:externalDirs()) if(dir!=null && selected.equals(new File(dir,externalImageName())) && dir.isDirectory() && dir.canWrite())return true;
         return false;
     }
-    private File cardMarker(File image){return new File(image.getParentFile(),"palm-card.id");}
+    private File cardMarker(File image){return new File(image.getParentFile(),compact?"palm-card-compact.id":"palm-card.id");}
     private boolean cardMatches() {
         if(!cardAvailable()) return false;
         if(card.equals(internalCard))return true;
@@ -261,7 +312,7 @@ public final class MainActivity extends Activity {
         if(mounted) {message("Eject the Palm card before changing backing storage");return;}
         List<File> files=new ArrayList<>(); List<String> labels=new ArrayList<>();
         files.add(internalCard); labels.add("Internal tablet storage");
-        for(File dir:removableDirs()) {files.add(new File(dir,"palm-card.img"));labels.add("Removable microSD: "+dir.getAbsolutePath());}
+        for(File dir:removableDirs()) {files.add(new File(dir,externalImageName()));labels.add("Removable microSD: "+dir.getAbsolutePath());}
         if(files.size()==1)message("No writable removable microSD detected");
         new AlertDialog.Builder(this).setTitle("Card image storage").setItems(labels.toArray(new String[0]),(d,i)->{
             File target=files.get(i); if(target.equals(card))return;
@@ -319,7 +370,7 @@ public final class MainActivity extends Activity {
         if(!card.isFile()) {action.run(); return;}
         new AlertDialog.Builder(this).setTitle("Replace saved card?").setMessage("The current card image will be replaced. Export it first if you need its files.").setNegativeButton("Cancel",null).setPositiveButton("Replace",(d,i)->action.run()).show();
     }
-    private void createCard() { WORKER.post(()->{ File tmp=new File(card.getParentFile(),"card.new"); try { VirtualCard.create(tmp); storeCard(tmp); } catch(Exception e){message("Card creation failed: "+e.getMessage());} finally {tmp.delete();} }); }
+    private void createCard() { WORKER.post(()->{ File tmp=new File(card.getParentFile(),compact?"card-compact.new":"card.new"); try { VirtualCard.create(tmp); storeCard(tmp); } catch(Exception e){message("Card creation failed: "+e.getMessage());} finally {tmp.delete();} }); }
     private void storeCard(File tmp) throws IOException {
         if(mounted) throw new IOException("Eject card first");
         long len=tmp.length(); if(len<=0 || len>VirtualCard.MAX_BYTES || len%512!=0) throw new IOException("Image must be a raw 512-byte-sector disk (max 128 MB)");
@@ -399,26 +450,27 @@ public final class MainActivity extends Activity {
         boolean wantsCard=prefs.getBoolean("cardInserted",false);
         boolean insert=wantsCard&&cardMatches()&&card.isFile();
         if(wantsCard&&!insert)message("Saved SD image unavailable; reconnect microSD and insert the card manually");
-        int code=Core.startWithCard(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""));
+        int code=Core.startProfile(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""),compact);
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
-        if(!booted)rom.delete();
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-2?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        if(!booted&&code!=-3)rom.delete();
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Dell to change display profile":code==-2?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
-    private void saveOnWorker(boolean notify) {
-        if(!booted)return;
+    private boolean saveOnWorker(boolean notify) {
+        if(!booted)return true;
         boolean cardOk=!mounted||(cardMatches()&&Core.saveCard(card.getAbsolutePath()));
         boolean ok=cardOk&&Core.save(state.getAbsolutePath());
         if(notify||!ok)message(ok?"Session and card saved":"Save failed");
+        return ok;
     }
     private void message(String text){runOnUiThread(()->Toast.makeText(this,text,Toast.LENGTH_LONG).show());}
     private void startRunning(){
-        if(!booted||!resumed||!screenOn||running)return;
-        running=true;lastCheckpoint=SystemClock.uptimeMillis();WORKER.removeCallbacks(tick);WORKER.post(()->{Core.refresh();WORKER.post(tick);});syncAudio();
+        if(!booted||!resumed||!screenOn||running||switchingProfile)return;
+        running=true;lastFrameAttempt=0;lastCheckpoint=SystemClock.uptimeMillis();WORKER.removeCallbacks(tick);WORKER.post(()->{Core.refresh();WORKER.post(tick);});syncAudio();
     }
     private void stopRunning(){
-        if(!running)return;running=false;WORKER.removeCallbacks(tick);syncAudio();
+        volumeTap.reset();if(!running)return;running=false;WORKER.removeCallbacks(tick);syncAudio();
         if(booted)WORKER.post(()->{Core.pen(0,0,false);for(int i=1;i<=10;i++)Core.key(i,false);saveOnWorker(false);});
     }
     private void syncAudio(){
@@ -445,8 +497,10 @@ public final class MainActivity extends Activity {
         int k=e.getKeyCode();
         if(k==KeyEvent.KEYCODE_MENU && e.getAction()==KeyEvent.ACTION_UP){showMenu();return true;}
         if(booted&&volumeNavigation&&(k==KeyEvent.KEYCODE_VOLUME_UP||k==KeyEvent.KEYCODE_VOLUME_DOWN)){
-            int id=k==KeyEvent.KEYCODE_VOLUME_UP?5:6;boolean down=e.getAction()==KeyEvent.ACTION_DOWN;
-            if(e.getRepeatCount()==0||!down)WORKER.post(()->Core.key(id,down));return true;
+            int direction=k==KeyEvent.KEYCODE_VOLUME_UP?0:1;
+            if(e.getAction()==KeyEvent.ACTION_DOWN)volumeTap.down(direction,e.getRepeatCount());
+            else if(e.getAction()==KeyEvent.ACTION_UP && volumeTap.up(direction,e.getEventTime(),e.isCanceled()))WORKER.post(()->Core.tapKey(direction+5));
+            return true;
         }
         return super.dispatchKeyEvent(e);
     }
@@ -458,11 +512,14 @@ public final class MainActivity extends Activity {
         @Override protected void onSizeChanged(int w,int h,int oldw,int oldh){float scale=Math.min(w/(float)WIDTH,h/(float)HEIGHT);int sw=Math.round(WIDTH*scale),sh=Math.round(HEIGHT*scale);viewport.set((w-sw)/2,(h-sh)/2,(w+sw)/2,(h+sh)/2);}
         @Override protected void onDraw(Canvas c){c.drawColor(Color.BLACK);c.drawBitmap(screen,null,viewport,paint);}
         @Override public boolean onTouchEvent(MotionEvent e){
-            if(!booted||viewport.width()==0||viewport.height()==0)return false;int a=e.getActionMasked();
-            if(a==MotionEvent.ACTION_DOWN){touching=viewport.contains((int)e.getX(),(int)e.getY());if(!touching)return false;}
+            if(!booted||switchingProfile||viewport.width()==0||viewport.height()==0)return false;int a=e.getActionMasked();
+            if(a==MotionEvent.ACTION_DOWN){pendingMove=null;touching=viewport.contains((int)e.getX(),(int)e.getY());if(!touching)return false;}
             if(!touching)return false;
             if(a==MotionEvent.ACTION_UP||a==MotionEvent.ACTION_CANCEL){touching=false;WORKER.post(()->Core.pen(0,0,false));if(a==MotionEvent.ACTION_UP)performClick();return true;}
-            if(a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_MOVE){final int x=(int)((e.getX()-viewport.left)*WIDTH/viewport.width()),y=(int)((e.getY()-viewport.top)*HEIGHT/viewport.height());WORKER.post(()->Core.pen(x,y,true));}return true;
+            if(a==MotionEvent.ACTION_DOWN||a==MotionEvent.ACTION_MOVE){final int x=(int)((e.getX()-viewport.left)*WIDTH/viewport.width()),y=(int)((e.getY()-viewport.top)*HEIGHT/viewport.height());if(a==MotionEvent.ACTION_MOVE){
+                if(pendingMove!=null)WORKER.removeCallbacks(pendingMove);
+                pendingMove=()->Core.pen(x,y,true);WORKER.post(pendingMove);
+            } else WORKER.post(()->Core.pen(x,y,true));}return true;
         }
         @Override public boolean performClick(){super.performClick();return true;}
     }

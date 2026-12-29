@@ -4,6 +4,7 @@ final class Core {
     static { System.loadLibrary("palmcore"); }
     static native int start(String romPath, String statePath);
     static native int startWithCard(String romPath,String statePath,String cardPath,String cardId);
+    static native int startProfile(String rom,String state,String card,String id,boolean compact);
     static native void refresh();
     static native void audioEnabled(boolean enabled);
     static native int takeAudio(short[] samples);
@@ -19,6 +20,7 @@ final class Core {
     static native int[] step(boolean render);
     static native void pen(int x,int y,boolean down);
     static native void key(int key,boolean down);
+    static native void tapKey(int key);
     static native int install(String path);
     static native boolean save(String path);
 }
