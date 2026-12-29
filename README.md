@@ -30,7 +30,9 @@ The app stores one guest ROM and session in its sandbox. To start with another R
 
 ## Testing status
 
-Initial implementation; **not yet tested on physical Dell hardware or with a real rePalm ROM**. The host smoke test validates JNI loading and safe rejection of an invalid ROM only, not emulated boot. Verify the GitHub Actions result before sideloading. The firmware and proprietary guest software are deliberately not distributed here.
+Initial implementation; **not yet tested on physical Dell hardware or with a real rePalm ROM**. Host JNI smoke tests passed for invalid-ROM rejection and an original minimal ARM guest (an infinite branch with a synthetic PV header), including save and restore in a new process. A separate local build with NDK r25c and API 19 successfully compiled the x86 native library and packaged a signed debug APK; `aapt` reported API 19 and x86, and `apksigner` verified v1 signing for KitKat. These checks do not prove PalmOS boot or tablet performance. The firmware and proprietary guest software are deliberately not distributed here.
+
+Local and GitHub Actions debug packages may have different signing keys; Android requires uninstalling the prior debug package before switching keys (this erases its private guest session).
 
 ## Sources and licensing
 
