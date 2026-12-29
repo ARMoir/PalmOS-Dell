@@ -13,6 +13,7 @@ target_include_directories(palmcore PRIVATE ${UPSTREAM}/src/common ${UPSTREAM}/s
 if(NOT ANDROID)
   target_compile_definitions(palmcore PRIVATE _FILE_OFFSET_BITS=64)
 endif() # KitKat lacks 64-bit stdio symbols; guest files are limited to 64 MB
+target_link_options(palmcore PRIVATE "-Wl,--wrap=_Z14patch68kHandlet")
 target_compile_options(palmcore PRIVATE -O2 -Wno-multichar -Wno-unused-parameter)
 if(NOT ANDROID)
   find_package(JNI REQUIRED COMPONENTS JVM)

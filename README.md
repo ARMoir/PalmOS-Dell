@@ -49,17 +49,24 @@ Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, A
 - The artwork is an independently drawn tribute, not official Palm artwork or an indication of endorsement. The source generator is `tools/BrandArt.java`.
 - This version changes Java and resources only; session data, native emulator and signing identity are unchanged. For a local Java/resource-only build, `PALMOS_PREBUILT_NATIVE_LIB` can select a previously compiled matching x86 core; CI still builds the native library from source. Lock-screen appearance needs verification on the physical Dell.
 
+## Version 0.3.3 battery diagnostics and ROM library
+
+- **ROM library / open BIN:** import another compatible `.bin` or `.rom` while a guest is running. The selected file is checked before switching, stored as a new guest, and the current session/card is saved before restarting. Each guest has its own full/compact profile, private session and card image, preferences and unique removable microSD filename. The original installation retains its existing filenames and data. Return to it using the ROM library. Imported files are retained if a guest cannot boot. Keep backups; multiple sessions consume storage.
+- ROM file extension alone does not establish compatibility. The current ARM PV core still requires a rePalm paravirtualized image; recognized Tungsten E2/FrankenE2 NOR ROMs require additional matching NAND support, and classic 68K Palm ROMs require a separate emulator integration. Unsupported files are rejected without replacing the running guest.
+- **Battery:** the public ARM battery API now returns a compatibility voltage proportional to actual charge (3.70–4.20 V); read-only PACE calls that request only percentage/plug status/voltage are handled directly as well. Android's instantaneous voltage remains separate in diagnostics. The method follows the [rePalm author's discussion of Palm OS 5 battery compatibility](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm). The undocumented HAL/V40 entry points are counted, not modified, until their ABI can be established for the ROM in use. Tap the Dell battery menu entry for call counts and applied updates, and enable **Show Dell battery overlay** for an accurate, clearly labelled host indicator if the guest launcher uses an unhandled battery path.
+- Hardware guest icon behavior and actual alternate-ROM boot/switching still require on-device testing.
+
 ## Try it on the Dell
 
 1. Back up any important data. Enable Developer options and USB debugging; connect the tablet.
 2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. Expected: Venue 7, `x86`, `19`.
-3. Install the APK: `adb install -r PalmOS-Dell-0.3.2-x86-debug.apk`.
+3. Install the APK: `adb install -r PalmOS-Dell-0.3.3-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
-5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Dell Launcher, tap **⋮**, select **Open ROM**, then select the file. The first boot may take time. Grant no root access.
+5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Dell Launcher, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.
 7. For diagnostic logs: `adb logcat -s AndroidRuntime libc DEBUG` and `adb shell dumpsys package com.palmosdell.launcher`.
 
-The app stores one guest ROM and session in its sandbox. To start with another ROM, back up any data and clear the app's storage (`adb shell pm clear com.palmosdell.launcher`, destructive to guest data only) before reimporting. Uninstalling removes the launcher, but an applied system wallpaper remains until changed in Android Settings.
+The app stores guest ROMs and sessions in its sandbox. To start with another ROM, import it through the ROM library rather than clearing app data. Uninstalling removes the launcher, but an applied system wallpaper remains until changed in Android Settings.
 
 ## Testing status
 

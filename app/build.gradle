@@ -8,8 +8,8 @@ android {
         applicationId 'com.palmosdell.launcher'
         minSdk 19
         targetSdk 28
-        versionCode 5
-        versionName '0.3.2'
+        versionCode 6
+        versionName '0.3.3'
         ndk { abiFilters 'x86' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
     }

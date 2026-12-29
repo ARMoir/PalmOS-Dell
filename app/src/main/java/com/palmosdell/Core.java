@@ -2,6 +2,8 @@ package com.palmosdell;
 
 final class Core {
     static { System.loadLibrary("palmcore"); }
+    static native int inspectRom(String path);
+    static native int[] batteryDiagnostics();
     static native int start(String romPath, String statePath);
     static native int startWithCard(String romPath,String statePath,String cardPath,String cardId);
     static native int startProfile(String rom,String state,String card,String id,boolean compact);

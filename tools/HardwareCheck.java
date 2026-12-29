@@ -10,6 +10,8 @@ import java.util.Arrays;
 
 public class HardwareCheck {
     private static native int readWord(int addr);
+    private static native void writeByte(int addr,int value);
+    private static native int paceBattery(int sp,boolean modern);
     public static void main(String[] args) throws Exception {
         boolean compact=args.length>1 && args[1].equals("compact");
         int width=compact?320:480,height=compact?480:720;
@@ -24,6 +26,16 @@ public class HardwareCheck {
         b.position(0x100); for(int ins:code)b.putInt(ins);
         if(compact)b.putInt(0x154,0xe3a07d0a); // MOV r7,#640, compact RGB565 stride
         Files.write(rom,b.array());
+        if(Core.inspectRom(rom.toString())!=0)throw new AssertionError("valid PV ROM rejected");
+        Path other=dir.resolve("other.bin");
+        ByteBuffer stock=ByteBuffer.wrap(b.array().clone()).order(ByteOrder.LITTLE_ENDIAN);
+        stock.putInt(0x80,0x50616c6d);stock.putInt(0x84,0x68737072);Files.write(other,stock.array());
+        if(Core.inspectRom(other.toString())!=-4)throw new AssertionError("stock ROM not distinguished");
+        stock.order(ByteOrder.BIG_ENDIAN).putInt(8,0xfeedbeef);Files.write(other,stock.array());
+        if(Core.inspectRom(other.toString())!=-5)throw new AssertionError("68K ROM not distinguished");
+        Files.write(other,new byte[12]);
+        if(Core.inspectRom(other.toString())!=-2)throw new AssertionError("truncated ROM accepted");
+        boolean restored=session.toFile().isFile();
         Core.battery(57,3900,true);
         if(Core.startProfile(rom.toString(),session.toString(),"","",compact)!=0)throw new AssertionError("start");
         if(Core.startProfile(rom.toString(),session.toString(),"","",!compact)!=-3)throw new AssertionError("live resolution change accepted");
@@ -39,7 +51,23 @@ public class HardwareCheck {
             }
         }
         int fields=readWord(0x20003020),voltage=readWord(0x20003024);
-        if((fields&0xffff)!=(57<<8|1)||voltage!=390)throw new AssertionError("battery patch fields="+Integer.toHexString(fields)+" voltage="+voltage);
+        if((fields&0xffff)!=(57<<8|1)||voltage!=398)throw new AssertionError("battery patch fields="+Integer.toHexString(fields)+" voltage="+voltage);
+        int sp=0x20004000, out=0x20004040;
+        for(int i=0;i<26;i++)writeByte(sp+i,0);
+        // 68K uses big-endian pointers at SP+18 and SP+22.
+        for(int i=0;i<4;i++){writeByte(sp+18+i,out>>>(24-8*i));writeByte(sp+22+i,(out+1)>>>(24-8*i));}
+        Core.battery(23,3750,false);
+        if(paceBattery(sp,true)!=381||(readWord(out)&0xffff)!=(23<<8))throw new AssertionError("PACE read");
+        writeByte(sp,1);
+        if(paceBattery(sp,true)!=-1)throw new AssertionError("PACE write intercepted");
+        writeByte(sp,0);writeByte(sp+2,1);
+        if(paceBattery(sp,true)!=-1)throw new AssertionError("PACE threshold request intercepted");
+        writeByte(sp+2,0);
+        Core.battery(100,4200,true);
+        if(paceBattery(sp,false)!=420||(readWord(out)&0xff)!=1)throw new AssertionError("PACE V20 read");
+        Core.battery(-1,0,false);
+        if(paceBattery(sp,true)!=-1)throw new AssertionError("unknown battery overwritten");
+        int[] diag=Core.batteryDiagnostics();if((!restored&&diag[0]<1)||diag[2]<(restored?2:3))throw new AssertionError("battery diagnostics");
         if(!frame||pixels[0]!=0xffff0000)throw new AssertionError("framebuffer red pixel: "+Integer.toHexString(pixels[0]));
         Core.refresh();Core.stepInto(null);
         if(Core.stepInto(pixels)<0)throw new AssertionError("dirty frame lost while UI busy");

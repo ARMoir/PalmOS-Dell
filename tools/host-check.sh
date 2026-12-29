@@ -5,7 +5,7 @@ export JAVA_HOME="${JAVA_HOME:-$(dirname "$(dirname "$(readlink -f "$(command -v
 cmake -S app/src/main/cpp -B host-build -DCMAKE_BUILD_TYPE=Release
 cmake --build host-build --parallel "${BUILD_JOBS:-4}"
 mkdir -p host-build/classes
-javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java
+javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java app/src/main/java/com/palmosdell/RomLibrary.java tools/RomLibraryCheck.java
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HostCheck
 
 fixture=$(mktemp -d)
@@ -21,3 +21,4 @@ java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.Hardwa
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HardwareCheck "$fixture" compact
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HardwareCheck "$fixture" compact
 java -cp host-build/classes com.palmosdell.VolumeTapCheck
+java -cp host-build/classes com.palmosdell.RomLibraryCheck

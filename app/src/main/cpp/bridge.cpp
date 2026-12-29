@@ -7,6 +7,9 @@
 #include "sdcard.h"
 #include "patch_dispatch.h"
 #include "CPU.h"
+#include "pace.h"
+#include "syscall_68k.h"
+#include "patch68k.h"
 #include <fstream>
 #include <memory>
 #include <string>
@@ -26,33 +29,82 @@ constexpr uint32_t RAM=32u<<20;
 constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=64u<<20;
 DisplayMode MODE=DisplayMode::mode_480x720;
 // Upstream SoC has no complete teardown; use exactly one guest per process.
-// Only documented SysBatteryInfo read calls are patched; leave guest writes and
-// private HAL layouts alone. ARM arguments 5-7 are spilled to the caller stack.
+// PalmOS 5's compatibility voltage is derived from state of charge (3.7–4.2V).
+// Use the actual percentage, not the tablet's instantaneous cell voltage, for
+// legacy apps that estimate charge from this return value.
 struct HostBattery {
     int percent=-1, millivolts=0;
     bool plugged=false;
+    uint32_t armReads=0, paceReads=0, applied=0, halReads=0, v40Reads=0;
 } battery;
+uint32_t guestVoltage() { return 370u+static_cast<uint32_t>(battery.percent)*50u/100u; }
+bool guestRam(uint32_t addr,uint32_t size) {
+    return addr>=0x20000000u && addr-0x20000000u<=RAM-size;
+}
+bool guestByte(ArmCpu* cpu,uint32_t addr,uint8_t& value,bool write) {
+    return guestRam(addr,1)&&cpuMemOpExternal(cpu,&value,addr,1,write);
+}
+bool batteryTrace(void*,uint32_t syscall,uint32_t*) {
+    if(syscall==0x401c)++battery.halReads;
+    else if(syscall==0x87e0)++battery.v40Reads;
+    else ++battery.armReads;
+    return true;
+}
 void batteryTail(void* ctx,uint32_t syscall,const uint32_t* args,uint32_t* regs) {
     if(args[0] || battery.percent<0) return;
     auto* cpu=static_cast<ArmCpu*>(ctx);
     uint32_t pluggedP=0, percentP=0;
-    if(cpuMemOpExternal(cpu,&pluggedP,args[13]+4,4,false) && pluggedP) {
+    if(guestRam(args[13],syscall==0x87d8?12:8) &&
+       cpuMemOpExternal(cpu,&pluggedP,args[13]+4,4,false) && pluggedP) {
         uint8_t plugged=battery.plugged?1:0;
-        cpuMemOpExternal(cpu,&plugged,pluggedP,1,true);
+        guestByte(cpu,pluggedP,plugged,true);
     }
-    if(syscall==0x87d8 && cpuMemOpExternal(cpu,&percentP,args[13]+8,4,false) && percentP) {
+    if(syscall==0x87d8 && guestRam(args[13],12) &&
+       cpuMemOpExternal(cpu,&percentP,args[13]+8,4,false) && percentP) {
         uint8_t percent=static_cast<uint8_t>(battery.percent);
-        cpuMemOpExternal(cpu,&percent,percentP,1,true);
+        guestByte(cpu,percentP,percent,true);
     }
-    if(battery.millivolts>=3000 && battery.millivolts<=4500)
-        regs[0]=static_cast<uint32_t>(battery.millivolts/10);
+    regs[0]=guestVoltage();
+    ++battery.applied;
+}
+// Some 68K/PACE applications bypass the ARM veneer entirely. Handle only
+// documented read-only calls requesting plugged/percent/voltage, leaving
+// threshold/kind requests and all writes to the ROM. Read big-endian stack
+// pointers bytewise, with the Palm SDK's word-aligned Boolean argument.
+bool paceBatteryRead(ArmCpu* cpu,uint16_t trap,uint32_t sp,uint32_t& result) {
+    if(battery.percent<0||!guestRam(sp,trap==SYSCALL_68K_SYS_BATTERY_INFO?26:22))return false;
+    uint8_t set=0;
+    if(!guestByte(cpu,sp,set,false)||set)return false;
+    uint32_t pointers[6]{};
+    unsigned count=trap==SYSCALL_68K_SYS_BATTERY_INFO?6:5;
+    for(unsigned i=0;i<count;++i)for(unsigned j=0;j<4;++j) {
+        uint8_t v=0;
+        if(!guestByte(cpu,sp+2+4*i+j,v,false))return false;
+        pointers[i]=(pointers[i]<<8)|v;
+    }
+    for(unsigned i=0;i<4;++i)if(pointers[i])return false;
+    // Verify both destinations before changing either one.
+    uint8_t oldPlugged=0,oldPercent=0;
+    if(pointers[4]&&!guestByte(cpu,pointers[4],oldPlugged,false))return false;
+    if(pointers[5]&&!guestByte(cpu,pointers[5],oldPercent,false))return false;
+    uint8_t plugged=battery.plugged?1:0,percent=static_cast<uint8_t>(battery.percent);
+    if(pointers[4]&&!guestByte(cpu,pointers[4],plugged,true))return false;
+    if(pointers[5]&&!guestByte(cpu,pointers[5],percent,true)) {
+        if(pointers[4])guestByte(cpu,pointers[4],oldPlugged,true);
+        return false;
+    }
+    result=guestVoltage();++battery.applied;return true;
 }
 class DellPV final : public SocPV {
 public:
     using SocPV::SocPV;
     void InstallHostPatches() {
-        patchDispatchAddPatch(patchDispatch,0x87d8,nullptr,batteryTail,GetCpu());
-        patchDispatchAddPatch(patchDispatch,0x87dc,nullptr,batteryTail,GetCpu());
+        patchDispatchAddPatch(patchDispatch,0x87d8,batteryTrace,batteryTail,GetCpu());
+        patchDispatchAddPatch(patchDispatch,0x87dc,batteryTrace,batteryTail,GetCpu());
+        // Internal HAL/V40 signatures are not public; observe calls but do not
+        // guess their output structure or write into an unknown guest address.
+        patchDispatchAddPatch(patchDispatch,0x401c,batteryTrace,nullptr,GetCpu());
+        patchDispatchAddPatch(patchDispatch,0x87e0,batteryTrace,nullptr,GetCpu());
     }
 };
 DellPV* soc=nullptr;
@@ -90,16 +142,22 @@ bool loadCard(const std::string& file,const std::string& id) {
     f.seekg(0); if(!f.read(static_cast<char*>(data),size)) { free(data); return false; }
     sdCardInitializeWithData(size/SD_SECTOR_SIZE,data,id.c_str()); return true;
 }
+int inspectRom(const std::vector<uint8_t>& data) {
+    if(data.size()<0xac||data.size()%4)return -2;
+    for(size_t off=0;off+12<=data.size();off+=32768) {
+        if(data[off+8]==0xfe&&data[off+9]==0xed&&data[off+10]==0xbe&&data[off+11]==0xef)return -5;
+        if(data[off+8]==0xef&&data[off+9]==0xbe&&data[off+10]==0xed&&data[off+11]==0xfe&&off+0xac>data.size())return -2;
+    }
+    RomInfo5 info(data.data(),data.size());
+    if(!info.IsValid())return -2;
+    if(info.GetDeviceType()==DeviceType5::deviceTypePV)return 0;
+    return info.GetDeviceType()==DeviceType5::deviceTypeInvalid?-2:-4;
+}
 int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720) {
     if(soc) { if(MODE!=mode)return -3; soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
-    // Guard the upstream ROM parser against a truncated card header.
-    if(rom.size()<0xac || rom.size()%4) { rom.clear(); return -2; }
-    for(size_t off=0;off+12<=rom.size();off+=32768) {
-        if(rom[off+8]==0xef && rom[off+9]==0xbe && rom[off+10]==0xed && rom[off+11]==0xfe && off+0xac>rom.size()) { rom.clear(); return -2; }
-    }
-    RomInfo5 info(rom.data(),rom.size());
-    if(!info.IsValid() || info.GetDeviceType()!=DeviceType5::deviceTypePV) { rom.clear(); return -2; }
+    int romCheck=inspectRom(rom);
+    if(romCheck!=0){rom.clear();return romCheck;}
     MODE=mode;
     auto display=deviceConfigurationDisplayConfigForMode(MODE);
     W=display.width;H=display.height;
@@ -127,6 +185,29 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(93); loop->SetCyclesPerSecondLimit(100000000);
     soc->SetFramebufferDirty(); return result;
 }
+}
+// Linker wrap retains upstream NVFS patches and all other PACE behavior.
+extern "C" bool __real__Z14patch68kHandlet(uint16_t trap);
+extern "C" bool __wrap__Z14patch68kHandlet(uint16_t trap) {
+    if(soc&&(trap==SYSCALL_68K_SYS_BATTERY_INFO||trap==SYSCALL_68K_SYS_BATTERY_INFO_V20)) {
+        ++battery.paceReads;
+        uint32_t result=0;
+        if(paceBatteryRead(soc->GetCpu(),trap,paceGetAreg(7),result)) {
+            paceSetDreg(0,result);return true;
+        }
+    }
+    return __real__Z14patch68kHandlet(trap);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_inspectRom(JNIEnv* env,jclass,jstring romPath) {
+    std::vector<uint8_t> data;
+    return read(path(env,romPath),data,MAX_ROM)?inspectRom(data):-1;
+}
+extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_batteryDiagnostics(JNIEnv* env,jclass) {
+    jint values[]={static_cast<jint>(battery.armReads),static_cast<jint>(battery.paceReads),
+        static_cast<jint>(battery.applied),static_cast<jint>(battery.halReads),static_cast<jint>(battery.v40Reads)};
+    jintArray out=env->NewIntArray(5);
+    if(out)env->SetIntArrayRegion(out,0,5,values);
+    return out;
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jclass,jstring romPath,jstring statePath) {
     return startGuest(env,romPath,statePath,"","");
@@ -239,6 +320,13 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_save(JNIEnv* env,
 }
 #ifndef __ANDROID__
 // Host regression test only: inspect a synthetic guest's result words.
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_HardwareCheck_writeByte(JNIEnv*,jclass,jint address,jint value) {
+    uint8_t v=static_cast<uint8_t>(value);if(soc)guestByte(soc->GetCpu(),static_cast<uint32_t>(address),v,true);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_HardwareCheck_paceBattery(JNIEnv*,jclass,jint sp,jboolean modern) {
+    uint32_t result=0;
+    return soc&&paceBatteryRead(soc->GetCpu(),modern?SYSCALL_68K_SYS_BATTERY_INFO:SYSCALL_68K_SYS_BATTERY_INFO_V20,sp,result)?static_cast<jint>(result):-1;
+}
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_HardwareCheck_readWord(JNIEnv*,jclass,jint address) {
     uint32_t value=0;
     if(!soc || !cpuMemOpExternal(soc->GetCpu(),&value,static_cast<uint32_t>(address),4,false)) return -1;

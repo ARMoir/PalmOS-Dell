@@ -34,6 +34,8 @@ import android.os.HandlerThread;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.provider.OpenableColumns;
+import android.database.Cursor;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -66,6 +68,8 @@ public final class MainActivity extends Activity {
     private long lastFrameAttempt;
     private final VolumeTap volumeTap=new VolumeTap();
     private SharedPreferences profilePrefs;
+    private RomLibrary romLibrary;
+    private String romSlot;
     private static final HandlerThread EMULATOR=new HandlerThread("PalmOS emulation");
     static { EMULATOR.start(); }
     private static final Handler WORKER=new Handler(EMULATOR.getLooper());
@@ -78,6 +82,7 @@ public final class MainActivity extends Activity {
     private int[] frameBuffer;
     private boolean fastMode;
     private volatile String hostBattery="Battery unavailable";
+    private volatile int hostBatteryVoltage;
     private boolean mediaReceiverRegistered;
     private final BroadcastReceiver mediaEvents=new BroadcastReceiver() {
         @Override public void onReceive(Context context,Intent intent) {
@@ -86,7 +91,8 @@ public final class MainActivity extends Activity {
     };
     private SharedPreferences prefs;
     private Display display;
-    private TextView welcome;
+    private TextView welcome, batteryBadge;
+    private boolean batteryOverlay;
     private LinearLayout splash;
     private boolean firstFrame, wallpaperApplying;
     private Button menu;
@@ -122,14 +128,19 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle saved) {
         super.onCreate(saved);
         profilePrefs=getSharedPreferences("palm-profile",MODE_PRIVATE);
+        romLibrary=new RomLibrary(getFilesDir());
+        romSlot=profilePrefs.getString("romSlot",RomLibrary.ORIGINAL);
+        if(!RomLibrary.valid(romSlot)||(!romSlot.isEmpty()&&!romLibrary.exists(romSlot)))romSlot=RomLibrary.ORIGINAL;
         compact=profilePrefs.getBoolean("compact",false);
+        if(romLibrary.exists(romSlot)&&!romLibrary.rom(romSlot,compact).isFile())compact=romLibrary.availableProfile(romSlot,compact);
         WIDTH=compact?320:480; HEIGHT=compact?480:720;
         frameBuffer=new int[WIDTH*HEIGHT];
-        prefs=getSharedPreferences(compact?"palm-settings-compact":"palm-settings",MODE_PRIVATE);
+        prefs=getSharedPreferences(romLibrary.prefs(romSlot,compact),MODE_PRIVATE);
         limitRefresh=prefs.getBoolean("limitRefresh",true);
+        batteryOverlay=prefs.getBoolean("batteryOverlay",false);
         audioWanted=prefs.getBoolean("audio",true); volumeNavigation=prefs.getBoolean("volumeNav",true);
-        rom=profileRom(compact); state=new File(getFilesDir(),compact?"guest-compact.session":"guest.session");
-        internalCard=new File(getFilesDir(),compact?"card-compact.img":"card.img"); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
+        rom=profileRom(compact); state=romLibrary.state(romSlot,compact);
+        internalCard=romLibrary.card(romSlot,compact); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
         fastMode=prefs.getBoolean("fastMode",false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -142,19 +153,25 @@ public final class MainActivity extends Activity {
         logo.setContentDescription("PalmOS Dell medallion"); logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         splash.addView(logo,new LinearLayout.LayoutParams(dp(196),dp(196)));
         welcome=new TextView(this); welcome.setTextColor(Color.WHITE); welcome.setTextSize(16); welcome.setGravity(Gravity.CENTER); welcome.setPadding(dp(24),dp(20),dp(24),0);
-        welcome.setText(rom.isFile()?"Starting PalmOS…":"Tap the menu to open a rePalm ROM.");
+        welcome.setText(rom.isFile()?"Starting PalmOS…":"Tap the menu to open a Palm ROM.");
         splash.addView(welcome,new LinearLayout.LayoutParams(-1,-2)); root.addView(splash,new FrameLayout.LayoutParams(-1,-1));
+        batteryBadge=new TextView(this);batteryBadge.setTextColor(Color.WHITE);batteryBadge.setTextSize(12);
+        batteryBadge.setBackgroundColor(0xdd202830);batteryBadge.setPadding(dp(8),dp(4),dp(8),dp(4));
+        batteryBadge.setText(hostBattery);
+        FrameLayout.LayoutParams bp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.RIGHT);
+        bp.setMargins(0,dp(8),dp(48),0);root.addView(batteryBadge,bp);
         menu=new Button(this); menu.setText("⋮"); menu.setTextSize(22); menu.setTextColor(Color.WHITE); menu.setBackgroundColor(0x88303942); menu.setPadding(0,0,0,0);
         menu.setContentDescription("PalmOS controls"); FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.TOP|Gravity.RIGHT); mp.setMargins(0,dp(4),dp(4),0); root.addView(menu,mp);
         menu.setOnClickListener(v->showMenu()); setContentView(root); updateUi(); immersive();
         IntentFilter filter=new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_OFF); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_BATTERY_CHANGED);
-        registerReceiver(screenEvents,filter); receiverRegistered=true;
+        Intent sticky=registerReceiver(screenEvents,filter); receiverRegistered=true;
+        if(sticky!=null)updateBattery(sticky);
         IntentFilter media=new IntentFilter(); media.addAction(Intent.ACTION_MEDIA_REMOVED); media.addAction(Intent.ACTION_MEDIA_EJECT); media.addAction(Intent.ACTION_MEDIA_UNMOUNTED); media.addDataScheme("file");
         registerReceiver(mediaEvents,media); mediaReceiverRegistered=true;
         if(rom.isFile() && !booted) startGuest();
     }
     private int dp(int value) { return Math.round(value*getResources().getDisplayMetrics().density); }
-    private void updateUi() { splash.setVisibility(booted&&firstFrame?View.GONE:View.VISIBLE); menu.setEnabled(!busy); }
+    private void updateUi() { splash.setVisibility(booted&&firstFrame?View.GONE:View.VISIBLE); menu.setEnabled(!busy); batteryBadge.setVisibility(batteryOverlay&&booted&&firstFrame?View.VISIBLE:View.GONE); }
     private void immersive() {
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
     }
@@ -162,7 +179,7 @@ public final class MainActivity extends Activity {
     private void showMenu() {
         if(busy){message("Operation in progress");return;}
         List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
-        if(!booted) add(labels,actions,"Open ROM",()->pick(ROM_REQUEST));
+        add(labels,actions,"ROM library / open BIN",this::showRomLibrary);
         add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
         if(booted) {
             add(labels,actions,"Install PRC / PDB",()->pick(APP_REQUEST));
@@ -183,7 +200,10 @@ public final class MainActivity extends Activity {
         }
         add(labels,actions,"Palm lock-screen wallpaper",this::showWallpaperMenu);
         add(labels,actions,"Wi-Fi and downloads",this::showNetworkMenu);
-        add(labels,actions,hostBattery,()->message(hostBattery));
+        add(labels,actions,hostBattery,this::showBatteryDetails);
+        add(labels,actions,batteryOverlay?"Hide Dell battery overlay":"Show Dell battery overlay",()->{
+            batteryOverlay=!batteryOverlay;prefs.edit().putBoolean("batteryOverlay",batteryOverlay).apply();updateUi();
+        });
         add(labels,actions,"Android apps",this::showAndroidApps);
         add(labels,actions,"Android settings / default Home",()->{ try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch(Exception e) { message("Settings unavailable"); } });
         new AlertDialog.Builder(this).setTitle("PalmOS controls").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
@@ -233,8 +253,50 @@ public final class MainActivity extends Activity {
         },"Palm wallpaper").start();
     }
     private static void add(List<String> labels,List<Runnable> actions,String label,Runnable action) { labels.add(label); actions.add(action); }
-    private File profileRom(boolean small) {return new File(getFilesDir(),small?"guest-compact.rom":"guest.rom");}
-    private String externalImageName(){return compact?"palm-card-compact.img":"palm-card.img";}
+    private File profileRom(boolean small) {return romLibrary.rom(romSlot,small);}
+    private String externalImageName(){return romLibrary.externalCard(romSlot,compact);}
+    private String slotLabel(String slot) {
+        return profilePrefs.getString("romName-"+slot,slot.isEmpty()?"Original PalmOS":"PalmOS "+slot.substring(0,8));
+    }
+    private void showRomLibrary() {
+        List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
+        add(labels,actions,"Import ROM (.bin / .rom)",()->pick(ROM_REQUEST));
+        for(String slot:romLibrary.slots()) {
+            String label=slotLabel(slot)+(slot.equals(romSlot)?" (current)":"");
+            add(labels,actions,label,()->{
+                if(slot.equals(romSlot)){message("This ROM is already selected");return;}
+                new AlertDialog.Builder(this).setTitle("Switch ROM?")
+                    .setMessage("Save the current session and open "+slotLabel(slot)+"? Each ROM has its own apps, session and SD image. Reopen PalmOS Dell after it closes.")
+                    .setNegativeButton("Cancel",null).setPositiveButton("Save and switch",(d,i)->switchRom(slot)).show();
+            });
+        }
+        new AlertDialog.Builder(this).setTitle("ROM library").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
+    }
+    private void switchRom(String slot) {
+        if(busy||switchingProfile||!romLibrary.exists(slot))return;
+        busy=true;switchingProfile=true;volumeTap.reset();updateUi();
+        running=false;WORKER.removeCallbacks(tick);syncAudio();
+        WORKER.post(()->{
+            try {
+                if(booted&&!saveOnWorker(false))throw new IOException("Current session or card could not be saved");
+                selectRomAndClose(slot,romLibrary.availableProfile(slot,compact));
+            }catch(Exception e){message("ROM switch failed: "+e.getMessage());runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});}
+        });
+    }
+    private void selectRomAndClose(String slot,boolean small)throws IOException {
+        if(!profilePrefs.edit().putString("romSlot",slot).putBoolean("compact",small).commit())throw new IOException("Cannot save ROM selection");
+        runOnUiThread(()->{finish();android.os.Process.killProcess(android.os.Process.myPid());});
+    }
+    private String selectedName(Uri uri) {
+        if("content".equals(uri.getScheme())) {
+            try(Cursor cursor=getContentResolver().query(uri,new String[]{OpenableColumns.DISPLAY_NAME},null,null,null)) {
+                if(cursor!=null&&cursor.moveToFirst()){String name=cursor.getString(0);if(name!=null&&!name.isEmpty())return name;}
+            }catch(Exception ignored){}
+        }
+        String name=uri.getLastPathSegment();
+        if(name==null||name.isEmpty())return "PalmOS ROM";
+        return new File(name).getName();
+    }
     private void showProfileMenu() {
         String target=compact?"480 × 720 (original)":"320 × 480 (faster)";
         new AlertDialog.Builder(this).setTitle("Switch display profile?").setMessage(
@@ -338,10 +400,20 @@ public final class MainActivity extends Activity {
     private void updateBattery(Intent intent) {
         int level=intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1), scale=intent.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
         int percent=level>=0&&scale>0?Math.min(100,(int)((100L*level)/scale)):-1;
-        int voltage=intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE,0);
+        int voltage=intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE,0);hostBatteryVoltage=voltage;
         boolean plugged=intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
         hostBattery=percent<0?"Battery unavailable":"Dell battery: "+percent+"%"+(plugged?" (plugged in)":"");
+        if(batteryBadge!=null)batteryBadge.setText(percent<0?"Dell: --%":"Dell: "+percent+"%"+(plugged?" • AC":""));
         WORKER.post(()->Core.battery(percent,voltage,plugged));
+    }
+    private void showBatteryDetails() {
+        WORKER.post(()->{
+            int[] counts=Core.batteryDiagnostics();
+            String detail=hostBattery+(hostBatteryVoltage>0?" ("+hostBatteryVoltage+" mV)":"")+"\n\nGuest calls since launch:\nARM battery API: "+counts[0]+"\n68K battery API: "+counts[1]
+                +"\nHost values applied: "+counts[2]+"\nHAL battery API: "+counts[3]+"\nBattery V40 API: "+counts[4]
+                +"\n\nThe Dell overlay always displays the Android reading, independently of the guest battery icon.";
+            runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("Battery diagnostics").setMessage(detail).setPositiveButton("OK",null).show();});
+        });
     }
     private File[] externalDirs() { File[] dirs=getExternalFilesDirs(null);return dirs==null?new File[0]:dirs; }
     private boolean cardAvailable() {
@@ -484,20 +556,50 @@ public final class MainActivity extends Activity {
         });} else if(request==ROM_REQUEST||request==APP_REQUEST||request==CARD_REQUEST) importFile(data.getData(),request);
     }
     private void importFile(Uri uri,int request) {
-        if(request==ROM_REQUEST && booted) return;
+        if(busy||switchingProfile)return;
         if(request==APP_REQUEST && !booted) return;
         if(request==CARD_REQUEST && (!booted || mounted)) return;
-        if(request==ROM_REQUEST)welcome.setText("Starting PalmOS…");
+        if(request==ROM_REQUEST){importRom(uri);return;}
         busy=true; updateUi();
         WORKER.post(()->{
             File tmp=new File(getFilesDir(),"import.tmp");
             try {
                 copy(uri,tmp,request==CARD_REQUEST?VirtualCard.MAX_BYTES:16L*1024*1024);
-                if(request==ROM_REQUEST) { if(!tmp.renameTo(rom))throw new IOException("Cannot store ROM"); bootGuest(); }
-                else if(request==CARD_REQUEST) storeCard(tmp);
+                if(request==CARD_REQUEST) storeCard(tmp);
                 else {int code=Core.install(tmp.getAbsolutePath());message(code==0?"Palm application installed":code==1?"Installed; guest reports reset required":"Install failed (code "+code+")"); if(code>=0)saveOnWorker(false);}
-            }catch(Exception e){message("Import failed: "+e.getMessage());if(request==ROM_REQUEST)runOnUiThread(()->welcome.setText("Tap the menu to retry opening a rePalm ROM."));}
+            }catch(Exception e){message("Import failed: "+e.getMessage());}
             finally{tmp.delete();runOnUiThread(()->{busy=false;updateUi();});}
+        });
+    }
+    private void importRom(Uri uri) {
+        final String name=selectedName(uri);
+        busy=true;switchingProfile=booted;updateUi();
+        WORKER.post(()->{
+            File tmp=null;
+            boolean closing=false;
+            try {
+                tmp=File.createTempFile("rom-import-",".tmp",getFilesDir());
+                copy(uri,tmp,16L*1024*1024);
+                int check=Core.inspectRom(tmp.getAbsolutePath());
+                if(check!=0)throw new IOException(check==-4?"Recognized Tungsten E2/FrankenE2 ROM; requires device-specific NAND support":check==-5?"Classic 68K Palm ROM; a separate 68K emulator core is required":"Not a supported rePalm PV ROM");
+                if(!booted&&!romLibrary.exists(romSlot)) {
+                    // Establish the first guest in the original profile, without overwriting a previous image.
+                    if(rom.exists()||!tmp.renameTo(rom))throw new IOException("Cannot store ROM");
+                    profilePrefs.edit().putString("romName-"+romSlot,name).commit();
+                    runOnUiThread(()->welcome.setText("Starting PalmOS…"));bootGuest();
+                }else {
+                    // Store a new immutable slot before selecting it; preserve the current ROM and apps.
+                    String slot=romLibrary.create(tmp,compact);
+                    if(!profilePrefs.edit().putString("romName-"+slot,name).commit())throw new IOException("Cannot store ROM name");
+                    running=false;WORKER.removeCallbacks(tick);
+                    if(booted&&!saveOnWorker(false))throw new IOException("Current guest could not be saved. New ROM is retained in the library.");
+                    selectRomAndClose(slot,compact);closing=true;
+                }
+            }catch(Exception e){message("ROM import failed: "+e.getMessage());}
+            finally {
+                if(tmp!=null)tmp.delete();
+                if(!closing)runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});
+            }
         });
     }
     private void copy(Uri uri,File dest,long limit) throws IOException {
@@ -516,8 +618,8 @@ public final class MainActivity extends Activity {
         int code=Core.startProfile(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""),compact);
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
-        if(!booted&&code!=-3)rom.delete();
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Dell to change display profile":code==-2?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        // Keep the ROM and session for recovery even if the guest fails to start.
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Dell to change display profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {
@@ -552,7 +654,7 @@ public final class MainActivity extends Activity {
         }catch(Exception e){audioWanted=false;message("Audio unavailable; emulator continues silently");}
         finally{if(track!=null){try{track.pause();track.flush();}catch(Exception ignored){}track.release();}audioThreadRunning=false;runOnUiThread(this::syncAudio);}
     }
-    @Override protected void onResume(){super.onResume();resumed=true;screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();updateUi();immersive();startRunning();}
+    @Override protected void onResume(){super.onResume();Intent batteryNow=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(batteryNow!=null)updateBattery(batteryNow);resumed=true;screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();updateUi();immersive();startRunning();}
     @Override protected void onPause(){resumed=false;stopRunning();super.onPause();}
     @Override protected void onDestroy(){if(receiverRegistered)unregisterReceiver(screenEvents);if(mediaReceiverRegistered)unregisterReceiver(mediaEvents);super.onDestroy();}
     @Override public void onBackPressed(){showMenu();}
