@@ -1,0 +1,18 @@
+plugins { id 'com.android.application' }
+
+android {
+    namespace 'com.palmosdell'
+    compileSdk 35
+    ndkVersion '25.2.9519653' // r25c: last NDK with API 19 support
+    defaultConfig {
+        applicationId 'com.palmosdell'
+        minSdk 19
+        targetSdk 28
+        versionCode 1
+        versionName '0.1.0'
+        ndk { abiFilters 'x86' }
+        externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
+    }
+    externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
+    compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
+}

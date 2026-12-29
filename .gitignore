@@ -1,0 +1,11 @@
+.gradle/
+**/build/
+**/.cxx/
+local.properties
+/upstream/
+/host-build/
+*.rom
+*.bin
+*.prc
+*.pdb
+*.session
