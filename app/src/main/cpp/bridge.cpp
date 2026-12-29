@@ -40,8 +40,13 @@ bool read(const std::string& name,std::vector<uint8_t>& data,size_t limit) {
 }
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jclass,jstring romPath,jstring statePath) {
-    if(soc) return 0;
+    if(soc) { soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
+    // Guard the upstream ROM parser against a truncated card header.
+    if(rom.size()<0xac || rom.size()%4) { rom.clear(); return -2; }
+    for(size_t off=0;off+12<=rom.size();off+=32768) {
+        if(rom[off+8]==0xef && rom[off+9]==0xbe && rom[off+10]==0xed && rom[off+11]==0xfe && off+0xac>rom.size()) { rom.clear(); return -2; }
+    }
     RomInfo5 info(rom.data(),rom.size());
     if(!info.IsValid() || info.GetDeviceType()!=DeviceType5::deviceTypePV) { rom.clear(); return -2; }
     soc=new SocPV(RAM,rom.data(),rom.size(),MODE,-1);
