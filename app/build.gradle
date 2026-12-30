@@ -8,8 +8,8 @@ android {
         applicationId 'com.palmosdell.launcher'
         minSdk 19
         targetSdk 28
-        versionCode 9
-        versionName '0.4.1'
+        versionCode 10
+        versionName '0.5.0'
         // Retain x86/API 19 for the Dell; also build for ARM and 64-bit hosts.
         ndk { abiFilters 'x86', 'armeabi-v7a', 'arm64-v8a', 'x86_64' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }
@@ -18,3 +18,16 @@ android {
     externalNativeBuild { cmake { path 'src/main/cpp/CMakeLists.txt'; version '3.22.1' } }
     compileOptions { sourceCompatibility JavaVersion.VERSION_1_8; targetCompatibility JavaVersion.VERSION_1_8 }
 }
+
+// Build the optional 68K network probe from source, just like build-apk.sh.
+def probeAssets = layout.buildDirectory.dir('generated/netcheck/assets')
+def buildProbe = tasks.register('buildNetCheck', Exec) {
+    def script = rootProject.file('tools/net-check.py')
+    def output = probeAssets.get().file('NetCheck.prc').asFile
+    inputs.file(script)
+    outputs.file(output)
+    doFirst { output.parentFile.mkdirs() }
+    commandLine 'python3', script, output
+}
+android.sourceSets.main.assets.srcDir(probeAssets)
+tasks.named('preBuild').configure { dependsOn(buildProbe) }

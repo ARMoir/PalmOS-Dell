@@ -64,6 +64,7 @@ s=Path('app/src/main/AndroidManifest.xml').read_text().replace('<manifest xmlns:
 Path('android-build/package/AndroidManifest.xml').write_text(s)
 PY
 cp "$build/dex/classes.dex" "$build/package/"
+python3 tools/net-check.py "$build/package/assets/NetCheck.prc"
 cp LICENSE "$build/package/assets/LICENSE.txt"
 cp README.md "$build/package/assets/SOURCE.txt"
 "$bt/aapt" package -f -M "$build/package/AndroidManifest.xml" -I "$jarfile" -S app/src/main/res -F "$build/unsigned.apk"
@@ -73,7 +74,7 @@ from pathlib import Path
 import sys
 p=Path('android-build/package')
 with ZipFile('android-build/unsigned.apk','a') as z:
-    for f in ['classes.dex','assets/LICENSE.txt','assets/SOURCE.txt']+[f'lib/{abi}/libpalmcore.so' for abi in sys.argv[1:]]:
+    for f in ['classes.dex','assets/LICENSE.txt','assets/SOURCE.txt','assets/NetCheck.prc']+[f'lib/{abi}/libpalmcore.so' for abi in sys.argv[1:]]:
         z.write(p/f,f,compress_type=ZIP_STORED if f.endswith('.so') else ZIP_DEFLATED)
 PY
 "$bt/zipalign" -f -p 4 "$build/unsigned.apk" "$build/aligned.apk"

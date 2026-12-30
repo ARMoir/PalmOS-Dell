@@ -104,6 +104,7 @@ public final class MainActivity extends Activity {
             if(Intent.ACTION_SCREEN_OFF.equals(intent.getAction())) { screenOn=false; stopRunning(); }
             else if(Intent.ACTION_SCREEN_ON.equals(intent.getAction())) { screenOn=true; if(resumed) startRunning(); }
             else if(Intent.ACTION_BATTERY_CHANGED.equals(intent.getAction())) updateBattery(intent);
+            else if(ConnectivityManager.CONNECTIVITY_ACTION.equals(intent.getAction())) syncNetwork();
         }
     };
     private final Runnable tick=new Runnable() {
@@ -164,8 +165,9 @@ public final class MainActivity extends Activity {
         menu.setContentDescription("PalmOS controls"); FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(38),dp(38),Gravity.TOP|Gravity.RIGHT); mp.setMargins(0,dp(4),dp(4),0); root.addView(menu,mp);
         menu.setOnClickListener(v->showMenu()); setContentView(root); updateUi(); immersive();
         IntentFilter filter=new IntentFilter(); filter.addAction(Intent.ACTION_SCREEN_OFF); filter.addAction(Intent.ACTION_SCREEN_ON); filter.addAction(Intent.ACTION_BATTERY_CHANGED);
+        filter.addAction(ConnectivityManager.CONNECTIVITY_ACTION);
         Intent sticky=registerReceiver(screenEvents,filter); receiverRegistered=true;
-        if(sticky!=null)updateBattery(sticky);
+        if(sticky!=null && Intent.ACTION_BATTERY_CHANGED.equals(sticky.getAction()))updateBattery(sticky);
         IntentFilter media=new IntentFilter(); media.addAction(Intent.ACTION_MEDIA_REMOVED); media.addAction(Intent.ACTION_MEDIA_EJECT); media.addAction(Intent.ACTION_MEDIA_UNMOUNTED); media.addDataScheme("file");
         registerReceiver(mediaEvents,media); mediaReceiverRegistered=true;
         if(rom.isFile() && !booted) startGuest();
@@ -328,15 +330,71 @@ public final class MainActivity extends Activity {
             }
         });
     }
-    private void showNetworkMenu() {
+    private NetworkInfo activeNetwork() {
         ConnectivityManager cm=(ConnectivityManager)getSystemService(CONNECTIVITY_SERVICE);
-        NetworkInfo active=cm==null?null:cm.getActiveNetworkInfo();
+        return cm==null?null:cm.getActiveNetworkInfo();
+    }
+    private void syncNetwork() {
+        boolean enabled=prefs.getBoolean("guestNetwork",false);
+        NetworkInfo active=activeNetwork();
+        boolean wifi=active!=null && active.isConnected() && active.getType()==ConnectivityManager.TYPE_WIFI;
+        WORKER.post(()->Core.network(enabled,wifi));
+    }
+    private void toggleNetwork() {
+        if(prefs.getBoolean("guestNetwork",false)) {
+            prefs.edit().putBoolean("guestNetwork",false).apply();
+            syncNetwork();
+            message("Guest networking off. Reopen the Palm app.");
+            return;
+        }
+        new AlertDialog.Builder(this).setTitle("Enable Palm networking?")
+            .setMessage("All Palm apps in this profile can contact the internet and your local network. Android must report an active Wi-Fi connection. Traffic uses Android’s default route. Older apps may send data in plain text. Only use trusted apps.\n\nReturn to Palm Home and reopen the app after enabling.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Enable",(d,i)->{
+                prefs.edit().putBoolean("guestNetwork",true).apply();
+                syncNetwork();
+                message("Guest networking enabled. Reopen the Palm app.");
+            }).show();
+    }
+    private void networkDetails() {
+        WORKER.post(()->{
+            int[] n=Core.networkDiagnostics();
+            String status=n[0]==0?"Disabled":n[1]==1?"Enabled on Wi-Fi":"Waiting for Wi-Fi";
+            String detail=status+"\nOpen sockets: "+n[2]+"\nLookups: "+n[3]+"\nConnect calls: "+n[4]
+                +"\nBytes sent: "+(n[5]&0xffffffffL)+"\nBytes received: "+(n[6]&0xffffffffL)
+                +"\nLast error: "+(n[7]==0?"none":String.format("0x%04X at trap 0x%04X",n[7],n[8]))
+                +"\n\nTotals since launch. Web Pro needs a compatible Novarra proxy. Use Net Check to test HTTP directly.";
+            runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("Palm network diagnostics")
+                .setMessage(detail).setPositiveButton("OK",null).show();});
+        });
+    }
+    private void installNetCheck() {
+        if(busy || !booted || switchingProfile)return;
+        busy=true;updateUi();
+        WORKER.post(()->{
+            File tmp=new File(getCacheDir(),"NetCheck.prc");
+            try {
+                try(InputStream in=getAssets().open("NetCheck.prc");FileOutputStream out=new FileOutputStream(tmp)) {
+                    transfer(in,out,65536);
+                }
+                int result=Core.install(tmp.getAbsolutePath());
+                if(result<0)throw new IOException("Palm installer code "+result);
+                if(saveOnWorker(false))message("Open Net Check in Palm Home → Unfiled to test example.com over HTTP.");
+            }catch(IOException e){message("Net Check install failed: "+e.getMessage());}
+            finally{tmp.delete();runOnUiThread(()->{busy=false;updateUi();});}
+        });
+    }
+    private void showNetworkMenu() {
+        NetworkInfo active=activeNetwork();
         String status=active!=null&&active.isConnected()?active.getTypeName()+" connected":"No Android network connection";
         List<String> options=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
+        if(booted) {
+            add(options,actions,prefs.getBoolean("guestNetwork",false)?"Disable Palm networking":"Enable Palm networking",this::toggleNetwork);
+            add(options,actions,"Install Net Check in Palm OS",this::installNetCheck);
+            add(options,actions,"Palm network diagnostics",this::networkDetails);
+        }
         add(options,actions,"Android Wi-Fi settings",()->{try{startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));}catch(Exception e){message("Wi-Fi settings unavailable");}});
         add(options,actions,"Open PalmDB in Android browser",()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://palmdb.net/")));}catch(Exception e){message("No Android browser available");}});
         if(booted)add(options,actions,"Download and install PRC / PDB from URL",this::askDownload);
-        add(options,actions,"Guest Web Pro networking not supported",()->message("Palm OS 5 NetLib bridge is not implemented. Downloads use Android Wi-Fi."));
         new AlertDialog.Builder(this).setTitle(status).setItems(options.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
     }
     private void askDownload() {
@@ -634,7 +692,14 @@ public final class MainActivity extends Activity {
     private void message(String text){runOnUiThread(()->Toast.makeText(this,text,Toast.LENGTH_LONG).show());}
     private void startRunning(){
         if(!booted||!resumed||!screenOn||running||switchingProfile)return;
-        running=true;lastFrameAttempt=0;lastCheckpoint=SystemClock.uptimeMillis();WORKER.removeCallbacks(tick);WORKER.post(()->{Core.refresh();WORKER.post(tick);});syncAudio();
+        running=true;lastFrameAttempt=0;lastCheckpoint=SystemClock.uptimeMillis();
+        WORKER.post(()->{
+            // A slow guest call may have queued another tick across pause/resume.
+            // Coalesce on the worker, after any in-flight tick has returned.
+            WORKER.removeCallbacks(tick);
+            if(running){Core.refresh();WORKER.post(tick);}
+        });
+        syncAudio();
     }
     private void stopRunning(){
         volumeTap.reset();if(!running)return;running=false;WORKER.removeCallbacks(tick);syncAudio();
@@ -656,7 +721,7 @@ public final class MainActivity extends Activity {
         }catch(Exception e){audioWanted=false;message("Audio unavailable; emulator continues silently");}
         finally{if(track!=null){try{track.pause();track.flush();}catch(Exception ignored){}track.release();}audioThreadRunning=false;runOnUiThread(this::syncAudio);}
     }
-    @Override protected void onResume(){super.onResume();Intent batteryNow=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(batteryNow!=null)updateBattery(batteryNow);resumed=true;screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();updateUi();immersive();startRunning();}
+    @Override protected void onResume(){super.onResume();syncNetwork();Intent batteryNow=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(batteryNow!=null)updateBattery(batteryNow);resumed=true;screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();updateUi();immersive();startRunning();}
     @Override protected void onPause(){resumed=false;stopRunning();super.onPause();}
     @Override protected void onDestroy(){if(receiverRegistered)unregisterReceiver(screenEvents);if(mediaReceiverRegistered)unregisterReceiver(mediaEvents);super.onDestroy();}
     @Override public void onBackPressed(){showMenu();}

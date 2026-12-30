@@ -9,7 +9,7 @@ public final class LauncherBatteryCheck {
     private static final int WIDTH=480;
     private static final int[] pixels=new int[WIDTH*720];
 
-    private static void pump(int ms) throws InterruptedException {
+    static void pump(int ms) throws InterruptedException {
         long end=System.nanoTime()+ms*1_000_000L;
         do {
             Core.stepInto(pixels);
@@ -17,7 +17,7 @@ public final class LauncherBatteryCheck {
         } while(System.nanoTime()<end);
     }
 
-    private static void tap(int x,int y) throws InterruptedException {
+    static void tap(int x,int y) throws InterruptedException {
         Core.pen(x,y,true);
         pump(120);
         Core.pen(x,y,false);
