@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.4.1 launcher battery display
+
+The September 28, 2026 rePalm PV launcher's battery drawing routine checks dock status before requesting battery percentage. Its original always-powered result masks the level. For this verified image, only that launcher's dock query now follows the Android power connection. Unplug the USB cable to see the gauge, or connect external power to see the lightning bolt. The Android battery menu shows the numeric percentage in either state. The launcher polls periodically, including after session restore. Other ROMs and other dock callers keep their original behavior.
+
+To exercise the actual guest UI, run `PALMOS_TEST_ROM=/path/to/repalm-paravirtualized-09282026.bin bash tools/host-check.sh`. The optional test uses a disposable full-size profile, calibrates the digitizer, checks the guest framebuffer through power changes and reloads the saved session in a second process. No ROM or session is included.
+
 ## Version 0.4.0 platform generalization
 
 - Public app name is **PalmOS Android**; no model or manufacturer is required. The physical Dell remains the reference device, with 32-bit x86, API 19, the same screen profiles and the same key handling.
@@ -100,7 +106,7 @@ Never commit the key or expose it in workflow logs. Without the secret, CI uses 
 
 1. Back up any important data. Enable Developer options and USB debugging; connect the tablet.
 2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. For the original Dell, expect Venue 7, `x86`, `19`; use the appropriate ABI on other models.
-3. Install the APK: `adb install -r PalmOS-Android-0.4.0-x86-debug.apk`.
+3. Install the APK: `adb install -r PalmOS-Android-0.4.1-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
 5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Android, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.

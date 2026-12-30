@@ -22,3 +22,12 @@ java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.Hardwa
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HardwareCheck "$fixture" compact
 java -cp host-build/classes com.palmosdell.VolumeTapCheck
 java -cp host-build/classes com.palmosdell.RomLibraryCheck
+
+# Optional emulator UI coverage. Use a new, temporary session only.
+if [[ -n "${PALMOS_TEST_ROM:-}" ]]; then
+  javac -cp host-build/classes -d host-build/classes tools/LauncherBatteryCheck.java tools/RealRomBatteryCheck.java
+  java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.RealRomBatteryCheck "$PALMOS_TEST_ROM"
+  for mode in cold resume; do
+    java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.LauncherBatteryCheck "$PALMOS_TEST_ROM" "$fixture/launcher.session" "$mode"
+  done
+fi

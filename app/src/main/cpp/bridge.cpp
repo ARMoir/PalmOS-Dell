@@ -39,7 +39,7 @@ DisplayMode MODE=DisplayMode::mode_480x720;
 struct HostBattery {
     int percent=-1, millivolts=0;
     bool plugged=false, supported=false;
-    uint32_t armReads=0, paceReads=0, applied=0, halReads=0, v40Reads=0;
+    uint32_t armReads=0, paceReads=0, applied=0, halReads=0, v40Reads=0, launcherDockReads=0;
 } battery;
 constexpr size_t PLUGGED_OFFSET=0x19420, PERCENT_OFFSET=0x19424;
 bool guestRam(uint32_t addr,uint32_t size) {
@@ -168,10 +168,20 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
 // Linker wrap retains upstream NVFS patches and all other PACE behavior.
 extern "C" bool __real__Z14patch68kHandlet(uint16_t trap);
 extern "C" bool __wrap__Z14patch68kHandlet(uint16_t trap) {
-    if(soc&&(trap==SYSCALL_68K_SYS_BATTERY_INFO||trap==SYSCALL_68K_SYS_BATTERY_INFO_V20)) {
-        ++battery.paceReads;
-
+    // In the verified PV ROM, AppsViewDisplayBatteryLevel tests bit 3 of
+    // HwrDockStatus before calling SysBatteryInfo. The stock dock flag
+    // always selects the lightning bolt. Restrict the override to this
+    // one caller (PACE PC immediately after the trap); other callers
+    // still receive the ROM's complete dock status.
+    constexpr uint32_t launcherAfterDockTrap=0x107cd654;
+    if(trap==SYSCALL_68K_HWR_DOCK_STATUS && soc && battery.supported &&
+       battery.percent>=0 && paceGetPC()==launcherAfterDockTrap) {
+        ++battery.launcherDockReads;
+        paceSetDreg(0,battery.plugged ? 1u<<3 : 0u);
+        return true;
     }
+    if(soc&&(trap==SYSCALL_68K_SYS_BATTERY_INFO||trap==SYSCALL_68K_SYS_BATTERY_INFO_V20))
+        ++battery.paceReads;
     return __real__Z14patch68kHandlet(trap);
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_inspectRom(JNIEnv* env,jclass,jstring romPath) {
@@ -180,9 +190,10 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_inspectRom(JNIEnv* en
 }
 extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_batteryDiagnostics(JNIEnv* env,jclass) {
     jint values[]={static_cast<jint>(battery.armReads),static_cast<jint>(battery.paceReads),
-        static_cast<jint>(battery.applied),static_cast<jint>(battery.halReads),static_cast<jint>(battery.v40Reads),battery.supported?1:0};
-    jintArray out=env->NewIntArray(6);
-    if(out)env->SetIntArrayRegion(out,0,6,values);
+        static_cast<jint>(battery.applied),static_cast<jint>(battery.halReads),static_cast<jint>(battery.v40Reads),battery.supported?1:0,
+        static_cast<jint>(battery.launcherDockReads)};
+    jintArray out=env->NewIntArray(7);
+    if(out)env->SetIntArrayRegion(out,0,7,values);
     return out;
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_start(JNIEnv* env,jclass,jstring romPath,jstring statePath) {
