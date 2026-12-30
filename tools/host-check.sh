@@ -44,11 +44,16 @@ if [[ -n "${PALMOS_TEST_ROM:-}" ]]; then
     for mode in cold resume; do
       java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.MemoryProfileCheck "$PALMOS_TEST_ROM" "$fixture/memory-$mb.session" "$mb" "$mode"
     done
+    java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.GuestNetworkCheck "$PALMOS_TEST_ROM" "$fixture/memory-$mb.session" "$mb"
   done
   python3 tools/net-check.py "$fixture/NetCheck.prc"
   for mb in 32 64 128; do
     for mode in cold resume; do
       java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.MemoryProfileCheck "$PALMOS_TEST_ROM" "$fixture/expanded-$mb.session" "$mb" "$mode" expanded
     done
+    java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.GuestNetworkCheck "$PALMOS_TEST_ROM" "$fixture/expanded-$mb.session" "$mb" expanded
+    # GuestNetworkCheck generates a loopback-specific probe. Restore the
+    # original fixture before the next memory-profile test installs it.
+    python3 tools/net-check.py "$fixture/NetCheck.prc"
   done
 fi

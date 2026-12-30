@@ -43,6 +43,7 @@ std::array<Channel,32> channels; // Palm FD set, bit zero reserved for stdin.
 bool enabled=false, online=false;
 unsigned opens=0;
 U lookups=0, connects=0, sent=0, received=0, lastError=0, lastTrap=0;
+U libraryFinds=0, rejectedPointers=0;
 void disconnect() {
     for(auto& ch:channels) ch.reset();
     opens=0;
@@ -106,11 +107,17 @@ U resolve(std::string name,int32_t ticks) {
 struct Call {
     ArmCpu* cpu;
     U sp;
+    const U ramBytes;
     U err=0;
     bool pointer=false;
     void check(U p,U len,bool write=false) {
-        if(p>=0x20000000 && p<0x22000000 && len<=0x22000000-p) return;
+        // The guest RAM size is independent of the heap layout. Use the
+        // active SoC size, not the original 32 MiB profile's end address.
+        // Subtraction after the lower-bound check avoids address overflow.
+        constexpr U ramBase=0x20000000;
+        if(p>=ramBase && p-ramBase<ramBytes && len<=ramBytes-(p-ramBase)) return;
         if(!write && p>=0x10000000 && p<0x11000000 && len<=0x11000000-p) return;
+        ++rejectedPointers;
         throw param;
     }
     U read(U p,unsigned len) {
@@ -118,7 +125,7 @@ struct Call {
         U val=0;
         for(unsigned i=0;i<len;++i) {
             uint8_t b;
-            if(!cpuMemOpExternal(cpu,&b,p+i,1,false)) throw param;
+            if(!cpuMemOpExternal(cpu,&b,p+i,1,false)) { ++rejectedPointers; throw param; }
             val=(val<<8)|b;
         }
         return val;
@@ -127,7 +134,7 @@ struct Call {
         check(p,len,true);
         while(len) {
             uint8_t b=val;
-            if(!cpuMemOpExternal(cpu,&b,p+--len,1,true)) throw param;
+            if(!cpuMemOpExternal(cpu,&b,p+--len,1,true)) { ++rejectedPointers; throw param; }
             val>>=8;
         }
     }
@@ -437,8 +444,8 @@ struct Call {
 
 void netLibReset() { disconnect(); lastError=lastTrap=0; }
 
-bool netLibTrap(ArmCpu* cpu,uint16_t trap) {
-    Call c{cpu,paceGetAreg(7)};
+bool netLibTrap(ArmCpu* cpu,uint16_t trap,uint32_t ramBytes) {
+    Call c{cpu,paceGetAreg(7),ramBytes};
     try {
         if(trap==SYSCALL_68K_SYS_LIB_FIND) {
             if(!enabled) return false;
@@ -446,6 +453,7 @@ bool netLibTrap(ArmCpu* cpu,uint16_t trap) {
             constexpr char expected[]="Net.lib";
             for(unsigned i=0;i<sizeof(expected);i++) if(c.read(name+i,1)!=expected[i]) return false;
             c.put(c.l(4),ref,2);
+            ++libraryFinds;
             paceSetDreg(0,0);
             return true;
         }
@@ -477,8 +485,9 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_network(JNIEnv*,jclas
 extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_networkDiagnostics(JNIEnv* env,jclass) {
     int live=0;
     for(auto& ch:channels) if(ch.fd>=0) live++;
-    jint values[]={enabled,online,live,jint(lookups),jint(connects),jint(sent),jint(received),jint(lastError),jint(lastTrap)};
-    auto out=env->NewIntArray(9);
-    if(out) env->SetIntArrayRegion(out,0,9,values);
+    jint values[]={enabled,online,live,jint(lookups),jint(connects),jint(sent),jint(received),jint(lastError),jint(lastTrap),
+        jint(libraryFinds),jint(rejectedPointers)};
+    auto out=env->NewIntArray(11);
+    if(out) env->SetIntArrayRegion(out,0,11,values);
     return out;
 }

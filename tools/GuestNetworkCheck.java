@@ -31,7 +31,11 @@ public final class GuestNetworkCheck {
                 return null;
             });
             new Thread(serve).start();
-            if(Core.start(args[0],args[1])!=0) throw new AssertionError("Restore");
+            int mb=args.length>2?Integer.parseInt(args[2]):32;
+            boolean expanded=args.length>3&&args[3].equals("expanded");
+            int start=expanded?Core.startExpandedProfile(args[0],args[1],"","",false,mb):
+                Core.startMemoryProfile(args[0],args[1],"","",false,mb);
+            if(start!=0) throw new AssertionError("Restore: "+mb+" MiB, expanded="+expanded);
             Core.performance(true);
             Core.network(true,true);
             pump(500);
@@ -45,8 +49,8 @@ public final class GuestNetworkCheck {
             tap(225,95); // Net Check, between FileZ and yCPUBench in this ROM
             for(int i=0;i<40 && Core.networkDiagnostics()[6]==0;i++) pump(100);
             int[] n=Core.networkDiagnostics();
-            System.out.println("Guest Net Check "+Arrays.toString(n));
-            if(n[3]!=1 || n[4]!=1 || n[5]!=request.length || n[6]!=response.length || n[7]!=0)
+            System.out.println("Guest Net Check "+mb+" MiB, expanded="+expanded+" "+Arrays.toString(n));
+            if(n[3]!=1 || n[4]!=1 || n[5]!=request.length || n[6]!=response.length || n[7]!=0 || n[9]==0)
                 throw new AssertionError("Guest HTTP exchange");
             serve.get(2,TimeUnit.SECONDS);
             tap(70,438); // dismiss the Palm success alert

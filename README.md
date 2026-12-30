@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.8.2 • NetLib with expanded guest memory
+
+The native NetLib bridge now validates pointers against the configured 32, 64 or 128 MiB guest RAM range instead of assuming 32 MiB. This addresses the networking regression reported for the 128 MiB Expanded heap ([#1](https://github.com/ARMoir/PalmOS-Dell/issues/1)). Existing ROM, heap layouts, private session files and networking opt-in preferences are unchanged. Palm network diagnostics now include successful Net.lib discoveries and rejected guest memory accesses.
+
+The host NetLib isolation test exercises low and high guest-memory addresses, including addresses above the old limit, with bounds and ROM write protection checks. The optional real-ROM suite runs the loopback Net Check test after session restore and soft reset for all six RAM/heap configurations. Physical-device verification is still required.
+
 ## Version 0.8.1 • Controls menu
 
 Tap **⋮** or press Android Back while the guest is running. Install PRC / PDB, Save session and Palm keys are at the top. Use **Back** to return one level or **Close** to return to the guest. Before boot, use **Open ROM**.

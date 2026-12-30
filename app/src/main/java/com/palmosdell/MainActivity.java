@@ -478,7 +478,8 @@ public final class MainActivity extends Activity {
             String status=n[0]==0?"Disabled":n[1]==1?"Enabled on Wi-Fi":"Waiting for Wi-Fi";
             String detail=status+"\nOpen sockets: "+n[2]+"\nLookups: "+n[3]+"\nConnect calls: "+n[4]
                 +"\nBytes sent: "+(n[5]&0xffffffffL)+"\nBytes received: "+(n[6]&0xffffffffL)
-                +"\nLast error: "+(n[7]==0?"none":String.format("0x%04X at trap 0x%04X",n[7],n[8]))
+                +"\nNet.lib discoveries: "+(n[9]&0xffffffffL)+"\nRejected guest pointers: "+(n[10]&0xffffffffL)
+                 +"\nLast error: "+(n[7]==0?"none":String.format("0x%04X at trap 0x%04X",n[7],n[8]))
                 +"\n\nTotals since launch. Web Pro needs a compatible Novarra proxy. Use Net Check to test HTTP directly.";
             runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("Palm network diagnostics")
                 .setMessage(detail).setPositiveButton("OK",null).show();});

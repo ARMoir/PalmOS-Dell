@@ -210,7 +210,7 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
 extern "C" bool __real__Z14patch68kHandlet(uint16_t trap);
 extern "C" bool __wrap__Z14patch68kHandlet(uint16_t trap) {
     if(soc && (trap==SYSCALL_68K_SYS_LIB_FIND || trap>=0xa800) &&
-       netLibTrap(soc->GetCpu(),trap)) return true;
+       netLibTrap(soc->GetCpu(),trap,RAM)) return true;
     // In the verified PV ROM, AppsViewDisplayBatteryLevel tests bit 3 of
     // HwrDockStatus before calling SysBatteryInfo. The stock dock flag
     // always selects the lightning bolt. Restrict the override to this

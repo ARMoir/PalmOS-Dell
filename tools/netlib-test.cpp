@@ -4,7 +4,8 @@
 #include <cassert>
 #include <cstdio>
 
-static constexpr U base=0x20000000, out=base+100, addr=base+200, data=base+300;
+static constexpr U ramStart=0x20000000;
+static U base=ramStart;
 static uint8_t ram[2048];
 static U d0,a0;
 bool cpuMemOpExternal(ArmCpu*,void* buf,U p,uint_fast8_t n,bool write) {
@@ -17,21 +18,47 @@ U paceGetAreg(uint8_t index) { assert(index==7);return base; }
 void paceSetDreg(uint8_t index,U v) { assert(index==0);d0=v; }
 void paceSetAreg(uint8_t index,U v) { assert(index==0);a0=v; }
 
-int main() {
-    Call c{nullptr,base};
+static void runFixture(U ramBytes,U fixtureBase) {
+    base=fixtureBase;
+    const U out=base+100,addr=base+200,data=base+300;
+    memset(ram,0,sizeof(ram));
+    netLibReset();
+    Call c{nullptr,base,ramBytes};
+    const auto rejects=[&](U p,U len,bool write=true){
+        try { c.check(p,len,write); } catch(Error e) { return e==param; }
+        return false;
+    };
+    c.check(ramStart,ramBytes,true);
+    c.check(ramStart+ramBytes-1,1,true);
+    assert(rejects(ramStart+ramBytes-1,2));
+    assert(rejects(ramStart+ramBytes,1));
+    assert(rejects(ramStart-1,1));
+    assert(rejects(ramStart,0xffffffffu));
+    assert(rejects(0xfffffff0u,32));
+    c.check(0x10000000,1,false);
+    assert(rejects(0x10000000,1));
+    assert(rejects(0x10ffffff,2,false));
     auto word=[&](U off,U val){c.put(base+off,val,2);};
     auto ptr=[&](U off,U val){c.put(base+off,val);};
-    auto trap=[](unsigned id){assert(netLibTrap(nullptr,0xa800+id));return d0;};
+    auto trap=[&](unsigned id){assert(netLibTrap(nullptr,0xa800+id,ramBytes));return d0;};
     auto network=[](bool on,bool active){Java_com_palmosdell_Core_network(nullptr,nullptr,on,active);};
+    network(false,false);
     ptr(0,data);ptr(4,out);c.copy(data,"Net.lib",8);
-    assert(!netLibTrap(nullptr,0xa0ba));
+    assert(!netLibTrap(nullptr,0xa0ba,ramBytes));
     network(true,false);
     c.put(data,'Z',1);
-    assert(!netLibTrap(nullptr,0xa0ba));
+    assert(!netLibTrap(nullptr,0xa0ba,ramBytes));
     c.put(data,'N',1);
-    assert(netLibTrap(nullptr,0xa0ba) && c.read(out,2)==ref);
+    const U findsBefore=libraryFinds;
+    const U rejectsBefore=rejectedPointers;
+    ptr(4,ramStart+ramBytes);
+    assert(!netLibTrap(nullptr,0xa0ba,ramBytes));
+    assert(rejectedPointers==rejectsBefore+1 && libraryFinds==findsBefore);
+    ptr(4,out);
+    assert(netLibTrap(nullptr,0xa0ba,ramBytes) && c.read(out,2)==ref);
+    assert(libraryFinds==findsBefore+1);
     word(0,5);ptr(2,out);
-    assert(!netLibTrap(nullptr,0xa801));
+    assert(!netLibTrap(nullptr,0xa801,ramBytes));
     word(0,ref);
     assert(trap(1)==offline && c.read(out,2)==offline);
     network(true,true);
@@ -77,5 +104,17 @@ int main() {
     network(true,true);
     assert(trap(19)==0xffffffff && c.read(out,2)==badSocket);
     close(peer);
-    puts("NetLib isolation, DNS, bounds, UDP, select, would-block and disconnect passed");
+    printf("NetLib isolation/DNS/UDP/select/disconnect passed: %u MiB RAM, fixture 0x%08x\n",ramBytes>>20,base);
+}
+
+int main() {
+    for(U mb:{32u,64u,128u}) {
+        const U bytes=mb<<20;
+        runFixture(bytes,ramStart);
+        // Entire stack and every buffer in the high end of guest RAM.
+        // At 64/128 MiB this is above the old 0x22000000 boundary.
+        runFixture(bytes,ramStart+bytes-sizeof(ram));
+    }
+    // Specifically exercise addresses within the 128 MiB expanded dynamic heap.
+    runFixture(128u<<20,0x23000000);
 }
