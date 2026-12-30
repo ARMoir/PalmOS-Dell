@@ -56,11 +56,17 @@ Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, A
 - **Battery:** the public ARM battery API now returns a compatibility voltage proportional to actual charge (3.70–4.20 V); read-only PACE calls that request only percentage/plug status/voltage are handled directly as well. Android's instantaneous voltage remains separate in diagnostics. The method follows the [rePalm author's discussion of Palm OS 5 battery compatibility](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm). The undocumented HAL/V40 entry points are counted, not modified, until their ABI can be established for the ROM in use. Tap the Dell battery menu entry for call counts and applied updates, and enable **Show Dell battery overlay** for an accurate, clearly labelled host indicator if the guest launcher uses an unhandled battery path.
 - Hardware guest icon behavior and actual alternate-ROM boot/switching still require on-device testing.
 
+## Version 0.3.4 native battery driver
+
+- Verified September 28, 2026 rePalm PV ROM (MD5 `da381712ae4187bdb0a59f1baf470200`): replace the driver's two constant readings (88% and unplugged) in the emulator's execution shadow with the Dell's current charge percentage and plug state. Native thresholds, state and compatibility voltage calculations remain in the ROM.
+- Invalidate the decoded instructions on host battery changes. The original ROM and saved-session identity are unchanged. Other ROMs are not modified by unverified battery API intercepts; use the optional Dell overlay on those images.
+- Diagnostics distinguish recognized ROMs, driver updates and API call counts. The guest launcher may cache its battery display; leave and reopen the launcher to request a fresh reading. The physical tablet still needs verification. Optional headless verification of the real driver: after `bash tools/host-check.sh`, run `javac -cp host-build/classes -d host-build/classes tools/RealRomBatteryCheck.java` and `java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.RealRomBatteryCheck /path/to/repalm-paravirtualized-09282026.bin`. The probe operates on a disposable guest and does not save it.
+
 ## Try it on the Dell
 
 1. Back up any important data. Enable Developer options and USB debugging; connect the tablet.
 2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. Expected: Venue 7, `x86`, `19`.
-3. Install the APK: `adb install -r PalmOS-Dell-0.3.3-x86-debug.apk`.
+3. Install the APK: `adb install -r PalmOS-Dell-0.3.4-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
 5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Dell Launcher, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.

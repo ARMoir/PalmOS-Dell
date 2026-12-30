@@ -410,8 +410,8 @@ public final class MainActivity extends Activity {
         WORKER.post(()->{
             int[] counts=Core.batteryDiagnostics();
             String detail=hostBattery+(hostBatteryVoltage>0?" ("+hostBatteryVoltage+" mV)":"")+"\n\nGuest calls since launch:\nARM battery API: "+counts[0]+"\n68K battery API: "+counts[1]
-                +"\nHost values applied: "+counts[2]+"\nHAL battery API: "+counts[3]+"\nBattery V40 API: "+counts[4]
-                +"\n\nThe Dell overlay always displays the Android reading, independently of the guest battery icon.";
+                +"\nDriver updates: "+counts[2]+"\nHAL battery API: "+counts[3]+"\nBattery V40 API: "+counts[4]
+                +"\n\nROM battery driver: "+(counts[5]==1?"Supported (live Dell readings)":"Not verified; guest readings unchanged")+".\nThe Dell overlay always displays the Android reading.";
             runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("Battery diagnostics").setMessage(detail).setPositiveButton("OK",null).show();});
         });
     }

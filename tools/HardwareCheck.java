@@ -11,7 +11,6 @@ import java.util.Arrays;
 public class HardwareCheck {
     private static native int readWord(int addr);
     private static native void writeByte(int addr,int value);
-    private static native int paceBattery(int sp,boolean modern);
     public static void main(String[] args) throws Exception {
         boolean compact=args.length>1 && args[1].equals("compact");
         int width=compact?320:480,height=compact?480:720;
@@ -51,23 +50,10 @@ public class HardwareCheck {
             }
         }
         int fields=readWord(0x20003020),voltage=readWord(0x20003024);
-        if((fields&0xffff)!=(57<<8|1)||voltage!=398)throw new AssertionError("battery patch fields="+Integer.toHexString(fields)+" voltage="+voltage);
-        int sp=0x20004000, out=0x20004040;
-        for(int i=0;i<26;i++)writeByte(sp+i,0);
-        // 68K uses big-endian pointers at SP+18 and SP+22.
-        for(int i=0;i<4;i++){writeByte(sp+18+i,out>>>(24-8*i));writeByte(sp+22+i,(out+1)>>>(24-8*i));}
+        if(fields!=0||voltage!=0)throw new AssertionError("unknown ROM battery ABI was modified");
         Core.battery(23,3750,false);
-        if(paceBattery(sp,true)!=381||(readWord(out)&0xffff)!=(23<<8))throw new AssertionError("PACE read");
-        writeByte(sp,1);
-        if(paceBattery(sp,true)!=-1)throw new AssertionError("PACE write intercepted");
-        writeByte(sp,0);writeByte(sp+2,1);
-        if(paceBattery(sp,true)!=-1)throw new AssertionError("PACE threshold request intercepted");
-        writeByte(sp+2,0);
-        Core.battery(100,4200,true);
-        if(paceBattery(sp,false)!=420||(readWord(out)&0xff)!=1)throw new AssertionError("PACE V20 read");
-        Core.battery(-1,0,false);
-        if(paceBattery(sp,true)!=-1)throw new AssertionError("unknown battery overwritten");
-        int[] diag=Core.batteryDiagnostics();if((!restored&&diag[0]<1)||diag[2]<(restored?2:3))throw new AssertionError("battery diagnostics");
+        int[] diag=Core.batteryDiagnostics();
+        if((!restored&&diag[0]<1)||diag[2]!=0||diag[5]!=0)throw new AssertionError("unsupported ROM battery diagnostics");
         if(!frame||pixels[0]!=0xffff0000)throw new AssertionError("framebuffer red pixel: "+Integer.toHexString(pixels[0]));
         Core.refresh();Core.stepInto(null);
         if(Core.stepInto(pixels)<0)throw new AssertionError("dirty frame lost while UI busy");
@@ -92,6 +78,6 @@ public class HardwareCheck {
         File bad=dir.resolve("invalid.img").toFile();Files.write(bad.toPath(),new byte[3]);
         try {CardStorage.copyImage(bad,moved);throw new AssertionError("bad image accepted");}catch(java.io.IOException expected){}
         if(moved.length()!=old.length())throw new AssertionError("failed copy changed destination");
-        System.out.println(width+"x"+height+" ARM battery syscall, dirty-row rendering, single key tap, save and SD copy passed");
+        System.out.println(width+"x"+height+" unknown ROM battery ABI preserved, dirty-row rendering, single key tap, save and SD copy passed");
     }
 }
