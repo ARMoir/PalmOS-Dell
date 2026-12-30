@@ -17,13 +17,16 @@ public class RomLibraryCheck {
         if(library.state(slot,false).equals(library.state("",false))||library.card(slot,true).equals(library.card("",true))||library.externalCard(slot,true).equals(library.externalCard("",true))||library.prefs(slot,true).equals(library.prefs("",true)))throw new AssertionError("slot collision");
         if(!library.rom(slot,true).isFile()||source.exists()||library.exists("../"))throw new AssertionError("bad slot");
         java.util.Set<String> uniquePaths=new java.util.HashSet<>();
+        for(RomLibrary profile:new RomLibrary[]{library,new RomLibrary(root,true)})
         for(String romSlot:new String[]{"",slot})
             for(boolean compact:new boolean[]{false,true})
                 for(int mb:new int[]{32,64,128}){
-                    for(String path:new String[]{library.state(romSlot,compact,mb).getPath(),
-                            library.card(romSlot,compact,mb).getPath(),
-                            library.externalCard(romSlot,compact,mb),
-                            library.prefs(romSlot,compact,mb)})
+                    if(!library.rom(romSlot,compact).equals(profile.rom(romSlot,compact)))
+                        throw new AssertionError("ROM should be shared");
+                    for(String path:new String[]{profile.state(romSlot,compact,mb).getPath(),
+                            profile.card(romSlot,compact,mb).getPath(),
+                            profile.externalCard(romSlot,compact,mb),
+                            profile.prefs(romSlot,compact,mb)})
                         if(!uniquePaths.add(path))throw new AssertionError("RAM profile collision: "+path);
                 }
         if(!library.state("",false,32).equals(library.state("",false))||

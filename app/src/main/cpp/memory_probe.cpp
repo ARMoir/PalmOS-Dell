@@ -49,3 +49,34 @@ bool palmMemoryProbe(SyscallDispatch* sd, std::array<int64_t,6>& out) {
     if(!heapError&&storageFound)out[5]=storageLargest;
     return true;
 }
+
+#ifndef __ANDROID__
+#include <vector>
+// Host-only exercise of a disposable Palm heap. Keep every block live
+// until both endpoints of each block have been verified.
+bool testHeapAllocation(SyscallDispatch* sd,uint32_t bytes,uint32_t block) {
+    if(!syscallDispatchM68kSupport(sd)||!syscallDispatchPrepare(sd))return false;
+    constexpr uint32_t flags=SC_EXECUTE_PURE;
+    const uint16_t id=syscall68k(sd,flags,SYSCALL_68K_MEM_HEAP_ID,false,[](){pacePush16(0);pacePush16(0);});
+    std::vector<uint32_t> pointers;
+    bool ok=true;
+    for(uint32_t i=0;i<bytes/block;++i) {
+        // MemPtrNew has a legacy per-request limit. MemChunkNew accepts
+        // memNewChunkFlagAllowLarge | memNewChunkFlagNonMovable.
+        uint32_t p=block<65505?syscall68k_MemPtrNew(sd,flags,block):
+            syscall68k(sd,flags,SYSCALL_68K_MEM_CHUNK_NEW,true,[=](){
+                pacePush16(0x1200);pacePush32(block);pacePush16(id);
+            });
+        if(!p){ok=false;break;}
+        pointers.push_back(p);
+        paceSet32(p,i);
+        paceSet32(p+block-4,~i);
+    }
+    for(size_t n=pointers.size();n>0;--n){
+        uint32_t i=n-1,p=pointers[i];
+        if(paceGet32(p)!=i||paceGet32(p+block-4)!=~i)ok=false;
+        if(syscall68k_MemPtrFree(sd,flags,p))ok=false;
+    }
+    return ok;
+}
+#endif

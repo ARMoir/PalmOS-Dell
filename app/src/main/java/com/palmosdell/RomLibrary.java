@@ -11,7 +11,12 @@ import java.util.UUID;
 final class RomLibrary {
     static final String ORIGINAL="";
     private final File files, library;
-    RomLibrary(File files) {this.files=files;library=new File(files,"rom-library");}
+    private final String heapSuffix;
+    RomLibrary(File files) {this(files,false);}
+    RomLibrary(File files,boolean expanded) {
+        this.files=files;library=new File(files,"rom-library");
+        heapSuffix=expanded?"-expanded":"";
+    }
     static boolean valid(String slot) {return slot!=null&&(slot.isEmpty()||slot.matches("[0-9a-f]{32}"));}
     File root(String slot) {
         if(!valid(slot))throw new IllegalArgumentException("Invalid ROM slot");
@@ -21,13 +26,13 @@ final class RomLibrary {
     static boolean validRam(int mb){return mb==32||mb==64||mb==128;}
     static String ramSuffix(int mb){if(!validRam(mb))throw new IllegalArgumentException("Invalid RAM profile");return mb==32?"":"-ram"+mb;}
     File state(String slot,boolean compact){return state(slot,compact,32);}
-    File state(String slot,boolean compact,int mb){return new File(root(slot),(compact?"guest-compact":"guest")+ramSuffix(mb)+".session");}
+    File state(String slot,boolean compact,int mb){return new File(root(slot),(compact?"guest-compact":"guest")+ramSuffix(mb)+heapSuffix+".session");}
     File card(String slot,boolean compact){return card(slot,compact,32);}
-    File card(String slot,boolean compact,int mb){return new File(root(slot),(compact?"card-compact":"card")+ramSuffix(mb)+".img");}
+    File card(String slot,boolean compact,int mb){return new File(root(slot),(compact?"card-compact":"card")+ramSuffix(mb)+heapSuffix+".img");}
     String prefs(String slot,boolean compact){return prefs(slot,compact,32);}
-    String prefs(String slot,boolean compact,int mb){return (compact?"palm-settings-compact":"palm-settings")+(slot.isEmpty()?"":"-"+slot)+ramSuffix(mb);}
+    String prefs(String slot,boolean compact,int mb){return (compact?"palm-settings-compact":"palm-settings")+(slot.isEmpty()?"":"-"+slot)+ramSuffix(mb)+heapSuffix;}
     String externalCard(String slot,boolean compact){return externalCard(slot,compact,32);}
-    String externalCard(String slot,boolean compact,int mb){return "palm-card"+(slot.isEmpty()?"":"-"+slot)+(compact?"-compact":"")+ramSuffix(mb)+".img";}
+    String externalCard(String slot,boolean compact,int mb){return "palm-card"+(slot.isEmpty()?"":"-"+slot)+(compact?"-compact":"")+ramSuffix(mb)+heapSuffix+".img";}
     boolean exists(String slot){return valid(slot)&&(rom(slot,false).isFile()||rom(slot,true).isFile());}
     boolean availableProfile(String slot,boolean preferred){return rom(slot,preferred).isFile()?preferred:!preferred;}
     List<String> slots() {

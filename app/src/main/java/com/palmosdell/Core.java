@@ -10,6 +10,8 @@ final class Core {
     static native int startWithCard(String romPath,String statePath,String cardPath,String cardId);
     static native int startProfile(String rom,String state,String card,String id,boolean compact);
     static native int startMemoryProfile(String rom,String state,String card,String id,boolean compact,int ramMb);
+    static native boolean supportsExpandedHeap();
+    static native int startExpandedProfile(String rom,String state,String card,String id,boolean compact,int ramMb);
     static native long[] memoryDiagnostics();
     static native void refresh();
     static native void audioEnabled(boolean enabled);

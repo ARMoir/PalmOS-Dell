@@ -10,6 +10,8 @@ public class PvCheck {
      buf.putInt(0,0xeafffffe); // ARM infinite branch, original synthetic test code
      buf.putInt(8,0xfeedbeef); buf.putInt(0x84,0x50765076); Files.write(rom,b);
    }
+   if(Core.startExpandedProfile(rom.toString(),state.toString(),"","",false,mb)!=-8 ||
+      Core.supportsExpandedHeap())throw new AssertionError("Unknown ROM accepted");
    int rc=Core.startMemoryProfile(rom.toString(),state.toString(),"","",false,mb); if(rc!=0) throw new AssertionError("start="+rc);
    if(Core.memoryDiagnostics()[0]!=(long)mb*1048576 ||
       Core.startMemoryProfile(rom.toString(),state.toString(),"","",false,mb==32?64:32)!=-3 ||

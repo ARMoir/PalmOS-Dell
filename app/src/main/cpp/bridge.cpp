@@ -61,11 +61,10 @@ bool batteryTrace(void*,uint32_t syscall,uint32_t*) {
 class AndroidPV final : public SocPV {
 public:
     using SocPV::SocPV;
-    void InstallHostPatches() {
+    void InstallHostPatches(bool verifiedRom) {
         auto* original=static_cast<uint8_t*>(romGetData(rom));
         auto* shadow=static_cast<uint8_t*>(romGetPeepholeBuffer(rom));
-        battery.supported=romGetSize(rom)==0x1000000 &&
-            md5(original,romGetSize(rom))=="da381712ae4187bdb0a59f1baf470200" &&
+        battery.supported=verifiedRom &&
             original[PLUGGED_OFFSET]==0x00 && original[PLUGGED_OFFSET+1]==0x23 &&
             original[PERCENT_OFFSET]==0x58 && original[PERCENT_OFFSET+1]==0x23 &&
             shadow[PLUGGED_OFFSET]==0x00 && shadow[PLUGGED_OFFSET+1]==0x23 &&
@@ -135,19 +134,55 @@ int inspectRom(const std::vector<uint8_t>& data) {
     if(info.GetDeviceType()==DeviceType5::deviceTypePV)return 0;
     return info.GetDeviceType()==DeviceType5::deviceTypeInvalid?-2:-4;
 }
-int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720,int ramMb=32) {
+bool expandedHeap=false;
+bool heapSupported=false;
+
+// September 28 2026 PV only. The low writable region must be a power
+// of two. It contains boot data, the dynamic heap and the framebuffer.
+// The rest of guest RAM remains Palm database storage. Change the private
+// image before constructing the SoC so its instruction and data views agree.
+// SessionFile5 compares that image byte-for-byte when restoring a session.
+bool configureHeap(uint32_t ramBytes,bool expand) {
+    constexpr uint32_t ramBase=0x20000000, boot=0xe000, frame=0xa9000;
+    const uint32_t region=ramBytes/2;
+    const uint32_t heap=region-boot-frame;
+    struct Literal {uint32_t offset,original,replacement;};
+    const Literal layout[]={
+        {0x2574, 0x003fffff,region-1},            // MPU region 3 size mask
+        {0x3410, 0xffc00000,0u-region},           // store length = RAM - region
+        {0x1c500,0x20357000,ramBase+boot+heap},   // display base
+        {0x23e00,0x2000e000,ramBase+boot},        // dynamic start (guard)
+        {0x23e04,0x00349000,heap},
+        {0x23e0c,0x20400000,ramBase+region}
+    };
+    for(const auto& v:layout) {
+        uint32_t value;
+        memcpy(&value,rom.data()+v.offset,sizeof(value));
+        if(value!=v.original)return false;
+    }
+    if(expand)for(const auto& v:layout)
+        memcpy(rom.data()+v.offset,&v.replacement,sizeof(v.replacement));
+    return true;
+}
+
+int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720,int ramMb=32,bool expand=false) {
     if(ramMb!=32 && ramMb!=64 && ramMb!=128)return -6;
     const uint32_t requestedRam=static_cast<uint32_t>(ramMb)<<20;
-    if(soc) { if(MODE!=mode||RAM!=requestedRam)return -3; soc->SetFramebufferDirty(); return 0; }
+    if(soc) { if(MODE!=mode||RAM!=requestedRam||expand!=expandedHeap)return -3; soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
     int romCheck=inspectRom(rom);
     if(romCheck!=0){rom.clear();return romCheck;}
+    const bool verifiedRom=rom.size()==0x1000000 &&
+        md5(rom.data(),rom.size())=="da381712ae4187bdb0a59f1baf470200";
+    heapSupported=verifiedRom && configureHeap(requestedRam,expand);
+    if(expand&&!heapSupported){rom.clear();return -8;}
+    expandedHeap=expand;
     MODE=mode;RAM=requestedRam;
     auto display=deviceConfigurationDisplayConfigForMode(MODE);
     W=display.width;H=display.height;
     pixels.assign(W*H,static_cast<jint>(0xff000000));
     soc=new AndroidPV(RAM,rom.data(),rom.size(),MODE,-1);
-    soc->InstallHostPatches();
+    soc->InstallHostPatches(verifiedRom);
     audio=audioQueueCreate(8192);
     soc->SetAudioQueue(audio);
     soc->SetPcmOutputEnabled(false);
@@ -215,6 +250,12 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startProfile(JNIEnv* 
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startMemoryProfile(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id,jboolean compact,jint ramMb) {
     return startGuest(env,rom,state,path(env,card),path(env,id),compact?DisplayMode::mode_320x480:DisplayMode::mode_480x720,ramMb);
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_supportsExpandedHeap(JNIEnv*,jclass) {
+    return soc && heapSupported;
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startExpandedProfile(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id,jboolean compact,jint ramMb) {
+    return startGuest(env,rom,state,path(env,card),path(env,id),compact?DisplayMode::mode_320x480:DisplayMode::mode_480x720,ramMb,true);
 }
 extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_memoryDiagnostics(JNIEnv* env,jclass) {
     std::array<int64_t,6> values;values.fill(-1);
@@ -340,6 +381,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_save(JNIEnv* env,
     return writeAtomic(path(env,file),session.GetSerializedSession(),session.GetSerializedSessionSize());
 }
 #ifndef __ANDROID__
+bool testHeapAllocation(SyscallDispatch*,uint32_t,uint32_t);
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_MemoryProfileCheck_allocate(JNIEnv*,jclass,jint bytes,jint block) {
+    return soc && expandedHeap && systemStateIsUiInitialized(soc->GetSystemState()) &&
+        bytes>0 && block>=8 && bytes%block==0 &&
+        testHeapAllocation(soc->GetSyscallDispatch(),bytes,block);
+}
 // Host regression test only: inspect a synthetic guest's result words.
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_HardwareCheck_writeByte(JNIEnv*,jclass,jint address,jint value) {
     uint8_t v=static_cast<uint8_t>(value);if(soc)guestByte(soc->GetCpu(),static_cast<uint32_t>(address),v,true);

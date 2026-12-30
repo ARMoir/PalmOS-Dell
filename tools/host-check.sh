@@ -44,4 +44,10 @@ if [[ -n "${PALMOS_TEST_ROM:-}" ]]; then
       java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.MemoryProfileCheck "$PALMOS_TEST_ROM" "$fixture/memory-$mb.session" "$mb" "$mode"
     done
   done
+  python3 tools/net-check.py "$fixture/NetCheck.prc"
+  for mb in 32 64 128; do
+    for mode in cold resume; do
+      java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.MemoryProfileCheck "$PALMOS_TEST_ROM" "$fixture/expanded-$mb.session" "$mb" "$mode" expanded
+    done
+  done
 fi

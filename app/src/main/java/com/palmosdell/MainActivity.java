@@ -74,6 +74,7 @@ public final class MainActivity extends Activity {
     private final VolumeTap volumeTap=new VolumeTap();
     private SharedPreferences profilePrefs;
     private RomLibrary romLibrary;
+    private boolean expandedHeap;
     private String romSlot;
     private static final HandlerThread EMULATOR=new HandlerThread("PalmOS emulation");
     static { EMULATOR.start(); }
@@ -137,6 +138,8 @@ public final class MainActivity extends Activity {
         romLibrary=new RomLibrary(getFilesDir());
         romSlot=profilePrefs.getString("romSlot",RomLibrary.ORIGINAL);
         if(!RomLibrary.valid(romSlot)||(!romSlot.isEmpty()&&!romLibrary.exists(romSlot)))romSlot=RomLibrary.ORIGINAL;
+        expandedHeap=profilePrefs.getBoolean("expandedHeap-"+romSlot,false);
+        if(expandedHeap)romLibrary=new RomLibrary(getFilesDir(),true);
         compact=profilePrefs.getBoolean("compact",false);
         ramMb=profilePrefs.getInt("ramMb",32);if(!RomLibrary.validRam(ramMb))ramMb=32;
         if(romLibrary.exists(romSlot)&&!romLibrary.rom(romSlot,compact).isFile())compact=romLibrary.availableProfile(romSlot,compact);
@@ -190,6 +193,8 @@ public final class MainActivity extends Activity {
         add(labels,actions,"ROM library / open BIN",this::showRomLibrary);
         add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
         add(labels,actions,"Guest RAM: "+ramMb+" MB (switch)",this::showMemoryMenu);
+        if(expandedHeap||(booted&&Core.supportsExpandedHeap()))
+            add(labels,actions,"Dynamic heap: "+(expandedHeap?"Expanded":"Standard")+" (switch)",this::showHeapMenu);
         if(booted) {
             add(labels,actions,"Install PRC / PDB (single or batch)",()->pick(APP_REQUEST));
             add(labels,actions,"Soft reset Palm OS",()->confirmReset(false));
@@ -353,17 +358,28 @@ public final class MainActivity extends Activity {
             if(size==128)explanation+="\n\n128 MB uses more Android memory; on older tablets 64 MB may work better.";
             new AlertDialog.Builder(this).setTitle("Switch guest memory?")
                 .setMessage(explanation).setNegativeButton("Cancel",null)
-                .setPositiveButton("Save and switch",(x,y)->switchMemory(size)).show();
+                .setPositiveButton("Save and switch",(x,y)->switchMemory(size,expandedHeap)).show();
         }).setNegativeButton("Cancel",null).show();
     }
-    private void switchMemory(int size){
-        if(busy||switchingProfile||size==ramMb||!RomLibrary.validRam(size))return;
+    private void showHeapMenu(){
+        String target=expandedHeap?"Standard":"Expanded";
+        String detail=expandedHeap?"Return to the ROM's original heap and storage layout.":
+            "Experimental. Give apps about "+(ramMb/2-1)+".29 MiB of dynamic heap. This leaves "+(ramMb/2)+" MiB for Palm storage. Try it without UDMH.";
+        boolean saved=new RomLibrary(getFilesDir(),!expandedHeap).state(romSlot,compact,ramMb).isFile();
+        detail+="\n\n"+(saved?"Resume the saved "+target+" session.":"Start a fresh "+target+" session.")+
+            " Each layout keeps separate apps, settings and SD images. This selection applies to this ROM. Reopen PalmOS Android after switching.";
+        new AlertDialog.Builder(this).setTitle("Switch to "+target+" heap?")
+            .setMessage(detail).setNegativeButton("Cancel",null)
+            .setPositiveButton("Save and switch",(d,i)->switchMemory(ramMb,!expandedHeap)).show();
+    }
+    private void switchMemory(int size,boolean expand){
+        if(busy||switchingProfile||(size==ramMb&&expand==expandedHeap)||!RomLibrary.validRam(size))return;
         busy=true;switchingProfile=true;volumeTap.reset();updateUi();
         running=false;WORKER.removeCallbacks(tick);syncAudio();
         WORKER.post(()->{
             try{
                 if(booted&&!saveOnWorker(false))throw new IOException("Current session or card could not be saved");
-                if(!profilePrefs.edit().putInt("ramMb",size).commit())throw new IOException("Cannot save RAM selection");
+                if(!profilePrefs.edit().putInt("ramMb",size).putBoolean("expandedHeap-"+romSlot,expand).commit())throw new IOException("Cannot save RAM selection");
                 runOnUiThread(()->{finish();android.os.Process.killProcess(android.os.Process.myPid());});
             }catch(Exception e){message("RAM switch failed: "+e.getMessage());runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});}
         });
@@ -537,7 +553,7 @@ public final class MainActivity extends Activity {
         for(File dir:externalDirs()) if(dir!=null && selected.equals(new File(dir,externalImageName())) && dir.isDirectory() && dir.canWrite())return true;
         return false;
     }
-    private File cardMarker(File image){return new File(image.getParentFile(),ramMb==32?(compact?"palm-card-compact.id":"palm-card.id"):image.getName()+".id");}
+    private File cardMarker(File image){return new File(image.getParentFile(),ramMb==32&&!expandedHeap?(compact?"palm-card-compact.id":"palm-card.id"):image.getName()+".id");}
     private boolean cardMatches() {
         if(!cardAvailable()) return false;
         if(card.equals(internalCard))return true;
@@ -867,11 +883,14 @@ public final class MainActivity extends Activity {
         boolean wantsCard=prefs.getBoolean("cardInserted",false);
         boolean insert=wantsCard&&cardMatches()&&card.isFile();
         if(wantsCard&&!insert)message("Saved SD image unavailable; reconnect microSD and insert the card manually");
-        int code=Core.startMemoryProfile(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""),compact,ramMb);
+        String cardPath=insert?card.getAbsolutePath():"",cardId=prefs.getString("cardId","");
+        int code=expandedHeap?
+            Core.startExpandedProfile(rom.getAbsolutePath(),state.getAbsolutePath(),cardPath,cardId,compact,ramMb):
+            Core.startMemoryProfile(rom.getAbsolutePath(),state.getAbsolutePath(),cardPath,cardId,compact,ramMb);
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
         // Keep the ROM and session for recovery even if the guest fails to start.
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Switch to Standard in the menu.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {

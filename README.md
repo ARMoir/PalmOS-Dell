@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.8.0 • Expanded dynamic heap
+
+**Dynamic heap** lets the verified September 28, 2026 rePalm PV ROM use a larger heap without installing UDMH. Standard stays the default. Expanded gives the 32, 64 and 128 MiB profiles approximately 15.29, 31.29 and 63.29 MiB of dynamic heap respectively. Half of guest RAM remains available for the Palm storage region. Large individual allocations still depend on the Palm API and fragmentation.
+
+Switching saves your session and closes the app. Reopen it to use the selected layout. The choice applies to this ROM. Each layout keeps separate apps, preferences, session and SD image. Return to Standard with the original display and RAM settings to resume that session. The emulator adjusts a private in-memory copy and leaves the imported ROM file alone. Unknown ROMs keep their original layout.
+
 ## Version 0.7.0 • Guest memory and warm reset
 
 - **Guest RAM** selects 32, 64 or 128 MiB, the supported rePalm PV sizes offered by this app. Every ROM/display/RAM combination has its own session, preferences and SD image, with the original 32 MiB paths unchanged. Switching saves the previous profile, then closes the app; reopen it to boot the selected profile. New profiles reuse the ROM, not the previous RAM image. To transfer applications/data, export or copy databases using Palm tools (e.g. FileZ); an exported SD image can be imported in the other profile. 128 MiB requires more Android native memory, especially when restoring saved state; 64 MiB is a sensible first step on KitKat tablets. 256 MiB is not offered because the pinned upstream engine does not expose it and its session decoder's 256 MiB limit includes ROM and other data as well as RAM.
