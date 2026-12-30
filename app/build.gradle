@@ -8,8 +8,8 @@ android {
         applicationId 'com.palmosdell.launcher'
         minSdk 19
         targetSdk 28
-        versionCode 13
-        versionName '0.8.0'
+        versionCode 14
+        versionName '0.8.1'
         // Retain x86/API 19 for the Dell; also build for ARM and 64-bit hosts.
         ndk { abiFilters 'x86', 'armeabi-v7a', 'arm64-v8a', 'x86_64' }
         externalNativeBuild { cmake { arguments '-DANDROID_STL=c++_static' } }

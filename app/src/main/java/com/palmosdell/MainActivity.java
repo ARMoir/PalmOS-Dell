@@ -188,42 +188,82 @@ public final class MainActivity extends Activity {
     }
     @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); if(focused) immersive(); }
     private void showMenu() {
-        if(busy){message("Operation in progress");return;}
-        List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
-        add(labels,actions,"ROM library / open BIN",this::showRomLibrary);
-        add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
-        add(labels,actions,"Guest RAM: "+ramMb+" MB (switch)",this::showMemoryMenu);
-        if(expandedHeap||(booted&&Core.supportsExpandedHeap()))
-            add(labels,actions,"Dynamic heap: "+(expandedHeap?"Expanded":"Standard")+" (switch)",this::showHeapMenu);
+        if(busy||switchingProfile){message("Operation in progress");return;}
+        new ControlsDialog(this,this::mainControls).show();
+    }
+    private void mainControls(Controls m) {
+        m.title="PalmOS controls";
         if(booted) {
-            add(labels,actions,"Install PRC / PDB (single or batch)",()->pick(APP_REQUEST));
-            add(labels,actions,"Soft reset Palm OS",()->confirmReset(false));
-            add(labels,actions,"Warm reset (skip startup extensions)",()->confirmReset(true));
-            add(labels,actions,"Memory diagnostics",this::showMemoryDiagnostics);
-            add(labels,actions,"Save session",()->saveGuest(true));
-            add(labels,actions,"Palm hardware keys",this::showKeys);
-            add(labels,actions,audioWanted?"Mute audio":"Enable audio",()->{audioWanted=!audioWanted; prefs.edit().putBoolean("audio",audioWanted).apply(); syncAudio();});
-            add(labels,actions,volumeNavigation?"Volume buttons: Palm navigation (change)":"Volume buttons: Android volume (change)",()->{volumeTap.reset();volumeNavigation=!volumeNavigation; prefs.edit().putBoolean("volumeNav",volumeNavigation).apply(); message(volumeNavigation?"Volume buttons now navigate PalmOS":"Volume buttons now control Android audio");});
-            add(labels,actions,"SD card / microSD",this::showCardMenu);
-            add(labels,actions,limitRefresh?"Display refresh: 30 fps (switch)":"Display refresh: 60 fps (switch)",()->{
-                limitRefresh=!limitRefresh;prefs.edit().putBoolean("limitRefresh",limitRefresh).apply();
-                message(limitRefresh?"30 fps rendering (CPU emulation unchanged)":"60 fps rendering");
-            });
-            add(labels,actions,fastMode?"Performance: fast (change)":"Performance: balanced (change)",()->{
-                fastMode=!fastMode; prefs.edit().putBoolean("fastMode",fastMode).apply();
-                final boolean fast=fastMode; WORKER.post(()->Core.performance(fast));
-                message(fast?"Fast mode: higher CPU load":"Balanced performance");
-            });
+            m.action("Install PRC / PDB",()->pick(APP_REQUEST));
+            m.action("Save session",()->saveGuest(true));
+            m.group("Palm keys","",this::keyControls);
+            String status=mounted?"Inserted":card.isFile()?"Ejected":"No image";
+            m.group("SD card",status+" · "+(card.equals(internalCard)?"Internal":"microSD"),this::cardControls);
+        }else m.group("Open ROM","Import a BIN or choose a saved ROM",this::romControls);
+        NetworkInfo net=activeNetwork();
+        boolean wifi=net!=null&&net.isConnected()&&net.getType()==ConnectivityManager.TYPE_WIFI;
+        String network=wifi?"Wi-Fi connected":"Wi-Fi offline";
+        if(booted)network+=prefs.getBoolean("guestNetwork",false)?" · Palm on":" · Palm off";
+        m.group("Wi-Fi and downloads",network,this::networkControls);
+        String system=ramMb+" MB RAM"+(expandedHeap?" · Expanded heap":"");
+        m.group("Palm system",system+(booted?" · Reset":""),this::systemControls);
+        if(booted)m.group("Preferences","Audio, buttons and display",this::preferenceControls);
+        m.group("Android","Apps, settings and wallpaper",this::androidControls);
+    }
+    private void systemControls(Controls m) {
+        m.title="Palm system";
+        if(booted)m.group("ROM library",slotLabel(romSlot),this::romControls);
+        m.action("Display profile",compact?"320 × 480":"480 × 720",this::showProfileMenu);
+        m.action("Guest RAM",ramMb+" MB",this::showMemoryMenu);
+        if(expandedHeap||(booted&&Core.supportsExpandedHeap()))
+            m.action("Dynamic heap",expandedHeap?"Expanded":"Standard",this::showHeapMenu);
+        if(booted) {
+            m.action("Memory diagnostics",this::showMemoryDiagnostics);
+            m.action("Soft reset","Restart Palm OS",()->confirmReset(false));
+            m.action("Warm reset","Skip startup extensions",()->confirmReset(true));
         }
-        add(labels,actions,"Palm lock-screen wallpaper",this::showWallpaperMenu);
-        add(labels,actions,"Wi-Fi and downloads",this::showNetworkMenu);
-        add(labels,actions,hostBattery,this::showBatteryDetails);
-        add(labels,actions,batteryOverlay?"Hide Android battery overlay":"Show Android battery overlay",()->{
-            batteryOverlay=!batteryOverlay;prefs.edit().putBoolean("batteryOverlay",batteryOverlay).apply();updateUi();
+    }
+    private void preferenceControls(Controls m) {
+        m.title="Preferences";
+        m.setting("Audio",audioWanted?"On":"Off",()->{
+            audioWanted=!audioWanted;
+            prefs.edit().putBoolean("audio",audioWanted).apply();
+            syncAudio();
         });
-        add(labels,actions,"Android apps",this::showAndroidApps);
-        add(labels,actions,"Android settings / default Home",()->{ try { startActivity(new Intent(Settings.ACTION_SETTINGS)); } catch(Exception e) { message("Settings unavailable"); } });
-        new AlertDialog.Builder(this).setTitle("PalmOS controls").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
+        m.setting("Volume buttons",volumeNavigation?"Palm navigation":"Android volume",()->{
+            volumeTap.reset();
+            volumeNavigation=!volumeNavigation;
+            prefs.edit().putBoolean("volumeNav",volumeNavigation).apply();
+        });
+        m.setting("Refresh rate",limitRefresh?"30 fps":"60 fps",()->{
+            limitRefresh=!limitRefresh;
+            prefs.edit().putBoolean("limitRefresh",limitRefresh).apply();
+        });
+        m.setting("Performance",fastMode?"Fast · Higher CPU use":"Balanced",()->{
+            fastMode=!fastMode;
+            prefs.edit().putBoolean("fastMode",fastMode).apply();
+            final boolean fast=fastMode;
+            WORKER.post(()->Core.performance(fast));
+        });
+        batteryControl(m);
+    }
+    private void batteryControl(Controls m) {
+        m.setting("Battery overlay",batteryOverlay?"On":"Off",()->{
+            batteryOverlay=!batteryOverlay;
+            prefs.edit().putBoolean("batteryOverlay",batteryOverlay).apply();
+            updateUi();
+        });
+    }
+    private void androidControls(Controls m) {
+        m.title="Android";
+        m.group("Apps and launchers","",this::appControls);
+        m.action("Settings and default Home",()->{
+            try {startActivity(new Intent(Settings.ACTION_SETTINGS));}
+            catch(Exception e){message("Settings unavailable");}
+        });
+        m.action("Palm lock-screen wallpaper",this::showWallpaperMenu);
+        if(!booted)batteryControl(m);
+        m.action("Battery diagnostics",hostBattery,this::showBatteryDetails);
     }
     private void showWallpaperMenu() {
         if(wallpaperApplying){message("Wallpaper is being applied");return;}
@@ -269,25 +309,24 @@ public final class MainActivity extends Activity {
             }
         },"Palm wallpaper").start();
     }
-    private static void add(List<String> labels,List<Runnable> actions,String label,Runnable action) { labels.add(label); actions.add(action); }
+
     private File profileRom(boolean small) {return romLibrary.rom(romSlot,small);}
     private String externalImageName(){return romLibrary.externalCard(romSlot,compact,ramMb);}
     private String slotLabel(String slot) {
         return profilePrefs.getString("romName-"+slot,slot.isEmpty()?"Original PalmOS":"PalmOS "+slot.substring(0,8));
     }
-    private void showRomLibrary() {
-        List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
-        add(labels,actions,"Import ROM (.bin / .rom)",()->pick(ROM_REQUEST));
+    private void romControls(Controls m) {
+        m.title="ROM library";
+        m.action("Import ROM (.bin / .rom)",()->pick(ROM_REQUEST));
         for(String slot:romLibrary.slots()) {
             String label=slotLabel(slot)+(slot.equals(romSlot)?" (current)":"");
-            add(labels,actions,label,()->{
+            m.action(label,()->{
                 if(slot.equals(romSlot)){message("This ROM is already selected");return;}
                 new AlertDialog.Builder(this).setTitle("Switch ROM?")
                     .setMessage("Save the current session and open "+slotLabel(slot)+"? Each ROM has its own apps, session and SD image. Reopen PalmOS Android after it closes.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Save and switch",(d,i)->switchRom(slot)).show();
             });
         }
-        new AlertDialog.Builder(this).setTitle("ROM library").setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
     }
     private void switchRom(String slot) {
         if(busy||switchingProfile||!romLibrary.exists(slot))return;
@@ -459,19 +498,16 @@ public final class MainActivity extends Activity {
             }catch(IOException e){if(tmp!=null)tmp.delete();finishOperation("Install failed",e.getMessage());}
         });
     }
-    private void showNetworkMenu() {
-        NetworkInfo active=activeNetwork();
-        String status=active!=null&&active.isConnected()?active.getTypeName()+" connected":"No Android network connection";
-        List<String> options=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
+    private void networkControls(Controls m) {
+        m.title="Wi-Fi and downloads";
         if(booted) {
-            add(options,actions,prefs.getBoolean("guestNetwork",false)?"Disable Palm networking":"Enable Palm networking",this::toggleNetwork);
-            add(options,actions,"Install Net Check in Palm OS",this::installNetCheck);
-            add(options,actions,"Palm network diagnostics",this::networkDetails);
+            m.action(prefs.getBoolean("guestNetwork",false)?"Disable Palm networking":"Enable Palm networking",this::toggleNetwork);
+            m.action("Install Net Check in Palm OS",this::installNetCheck);
+            m.action("Palm network diagnostics",this::networkDetails);
         }
-        add(options,actions,"Android Wi-Fi settings",()->{try{startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));}catch(Exception e){message("Wi-Fi settings unavailable");}});
-        add(options,actions,"Open PalmDB in Android browser",()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://palmdb.net/")));}catch(Exception e){message("No Android browser available");}});
-        if(booted)add(options,actions,"Download and install PRC / PDB from URL",this::askDownload);
-        new AlertDialog.Builder(this).setTitle(status).setItems(options.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
+        m.action("Android Wi-Fi settings",()->{try{startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));}catch(Exception e){message("Wi-Fi settings unavailable");}});
+        m.action("Open PalmDB in Android browser",()->{try{startActivity(new Intent(Intent.ACTION_VIEW,Uri.parse("https://palmdb.net/")));}catch(Exception e){message("No Android browser available");}});
+        if(booted)m.action("Download and install PRC / PDB from URL",this::askDownload);
     }
     private void askDownload() {
         EditText input=new EditText(this);input.setSingleLine(true);input.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
@@ -510,23 +546,34 @@ public final class MainActivity extends Activity {
             finally{if(con!=null)con.disconnect();if(tmp!=null)tmp.delete();}
         },"Palm download").start();
     }
-    private void showKeys() {
+    private void keyControls(Controls m) {
+        m.title="Palm keys";
         String[] labels={"Application 1","Application 2","Application 3","Application 4","Up","Down","Left","Right","Select","Palm power"};
-        new AlertDialog.Builder(this).setTitle("Palm hardware keys").setItems(labels,(d,i)->pressKey(i+1)).setNegativeButton("Close",null).show();
+        for(int i=0;i<labels.length;i++){
+            final int id=i+1;
+            m.action(labels[i],()->pressKey(id));
+        }
     }
     private void pressKey(int id) { if(booted) { WORKER.post(()->Core.key(id,true)); WORKER.postDelayed(()->Core.key(id,false),100); } }
-    private void showAndroidApps() {
+    private void appControls(Controls m) {
+        m.title="Apps and launchers";
         Intent launcher=new Intent(Intent.ACTION_MAIN); launcher.addCategory(Intent.CATEGORY_LAUNCHER);
         List<ResolveInfo> apps=new ArrayList<>(getPackageManager().queryIntentActivities(launcher,0));
         Intent home=new Intent(Intent.ACTION_MAIN); home.addCategory(Intent.CATEGORY_HOME);
         apps.addAll(getPackageManager().queryIntentActivities(home,0));
-        List<String> names=new ArrayList<>(); List<Intent> intents=new ArrayList<>(); HashSet<String> seen=new HashSet<>();
+        HashSet<String> seen=new HashSet<>();
         for(ResolveInfo info:apps) {
-            if(info.activityInfo.packageName.equals(getPackageName())) continue;
-            Intent i=new Intent(Intent.ACTION_MAIN); i.setClassName(info.activityInfo.packageName,info.activityInfo.name); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            if(seen.add(info.activityInfo.packageName+"/"+info.activityInfo.name)) { names.add(info.loadLabel(getPackageManager()).toString()); intents.add(i); }
+            if(info.activityInfo.packageName.equals(getPackageName()))continue;
+            if(!seen.add(info.activityInfo.packageName+"/"+info.activityInfo.name))continue;
+            Intent i=new Intent(Intent.ACTION_MAIN);
+            i.setClassName(info.activityInfo.packageName,info.activityInfo.name);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            m.action(info.loadLabel(getPackageManager()).toString(),()->{
+                try {startActivity(i);}catch(Exception e){message("Unable to launch app");}
+            });
         }
-        new AlertDialog.Builder(this).setTitle("Android apps and launchers").setItems(names.toArray(new String[0]),(d,i)->{try {startActivity(intents.get(i));}catch(Exception e){message("Unable to launch app");}}).setNegativeButton("Close",null).show();
+        java.util.Collections.sort(m.rows,(a,b)->a.label.compareToIgnoreCase(b.label));
+        if(seen.isEmpty())m.title="No apps available";
     }
     private void updateBattery(Intent intent) {
         int level=intent.getIntExtra(BatteryManager.EXTRA_LEVEL,-1), scale=intent.getIntExtra(BatteryManager.EXTRA_SCALE,-1);
@@ -605,27 +652,26 @@ public final class MainActivity extends Activity {
             finally{runOnUiThread(()->{busy=false;updateUi();});}
         });
     }
-    private void showCardMenu() {
-        List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
+    private void cardControls(Controls m) {
+        m.title=mounted?"SD card inserted":"SD card";
         if(mounted) {
-            add(labels,actions,"Eject card (save changes)",this::ejectCard);
-            if(!card.equals(internalCard))add(labels,actions,"Rescue image to internal storage",this::rescueCard);
+            m.action("Save and eject",this::ejectCard);
+            if(!card.equals(internalCard))m.action("Rescue image to internal storage",this::rescueCard);
         }
         else {
-            add(labels,actions,"Choose backing storage (internal / microSD)",this::chooseStorage);
-            if(card.isFile()) add(labels,actions,"Insert saved card",this::mountCard);
-            add(labels,actions,"Create 64 MB FAT16 card",()->confirmReplace(()->createCard()));
-            add(labels,actions,"Import raw SD image (up to 128 MB)",()->confirmReplace(()->pick(CARD_REQUEST)));
+            m.action("Card storage",card.equals(internalCard)?"Internal":"microSD",this::chooseStorage);
+            if(card.isFile()) m.action("Insert saved card",this::mountCard);
+            m.action("Create 64 MB FAT16 card",()->confirmReplace(()->createCard()));
+            m.action("Import raw SD image (up to 128 MB)",()->confirmReplace(()->pick(CARD_REQUEST)));
         }
-        if(card.isFile()) add(labels,actions,"Copy PRC / PDB to SD card",()->{
+        if(card.isFile()) m.action("Copy PRC / PDB to SD card",mounted?"Eject the card first":"",()->{
             if(mounted){message("Eject the Palm SD card first to safely copy files");return;}
             pick(COPY_APPS);
         });
-        if(card.isFile()) add(labels,actions,"Export card image",()->{
+        if(card.isFile()) m.action("Export card image",()->{
             Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT); i.setType("application/octet-stream"); i.addCategory(Intent.CATEGORY_OPENABLE); i.putExtra(Intent.EXTRA_TITLE,"palm-card.img");
             try {startActivityForResult(i,EXPORT_CARD);}catch(Exception e){message("No file picker available");}
         });
-        new AlertDialog.Builder(this).setTitle((mounted?"Palm SD inserted":"Palm SD ejected")+" — "+(card.equals(internalCard)?"internal":"microSD")).setItems(labels.toArray(new String[0]),(d,i)->actions.get(i).run()).setNegativeButton("Close",null).show();
     }
     private void rescueCard() {
         new AlertDialog.Builder(this).setTitle("Rescue mounted card?").setMessage("Save the current Palm card contents from memory to internal storage. This replaces the previous internal image but leaves the external copy alone.").setNegativeButton("Cancel",null).setPositiveButton("Rescue",(d,i)->WORKER.post(()->{
@@ -799,7 +845,7 @@ public final class MainActivity extends Activity {
         void complete(){
             boolean saved=successes==0||saveOnWorker(false);
             finishOperation("Palm installation — "+successes+" installed",report.toString()
-                +(needsReset?"\nUse Soft reset Palm OS from the emulator menu.":"")
+                +(needsReset?"\nChoose Palm system → Soft reset.":"")
                 +(saved?"":"\nSession could not be saved; check storage and save manually."));
         }
     }
@@ -890,7 +936,7 @@ public final class MainActivity extends Activity {
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
         // Keep the ROM and session for recovery even if the guest fails to start.
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Switch to Standard in the menu.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Choose Palm system → Dynamic heap → Standard.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {

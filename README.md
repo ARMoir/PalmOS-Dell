@@ -42,6 +42,18 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.8.1 • Controls menu
+
+Tap **⋮** or press Android Back while the guest is running. Install PRC / PDB, Save session and Palm keys are at the top. Use **Back** to return one level or **Close** to return to the guest. Before boot, use **Open ROM**.
+
+| Menu | Controls |
+| --- | --- |
+| SD card | Insert, eject, import, export, copy databases and choose internal or microSD storage |
+| Wi-Fi and downloads | Palm networking, Net Check, diagnostics, Wi-Fi settings, PalmDB and downloads |
+| Palm system | ROM library, display profile, guest RAM, dynamic heap, memory diagnostics and both resets |
+| Preferences | Audio, volume buttons, refresh rate, performance and battery overlay. Tap a value to change it without leaving the page |
+| Android | Apps and launchers, settings and default Home, wallpaper and battery diagnostics |
+
 ## Version 0.8.0 • Expanded dynamic heap
 
 **Dynamic heap** lets the verified September 28, 2026 rePalm PV ROM use a larger heap without installing UDMH. Standard stays the default. Expanded gives the 32, 64 and 128 MiB profiles approximately 15.29, 31.29 and 63.29 MiB of dynamic heap respectively. Half of guest RAM remains available for the Palm storage region. Large individual allocations still depend on the Palm API and fragmentation.
@@ -89,7 +101,7 @@ To exercise the actual guest UI, run `PALMOS_TEST_ROM=/path/to/repalm-paravirtua
 ## Version 0.2 launcher
 
 - Press the small **⋮** control (or Android Back/Menu) to open emulator actions; the normal guest view hides Android system bars and the old button strip.
-- On your Android device, press Android Home (swipe from an edge to reveal navigation) and choose **PalmOS Android**. Use **Always** only after confirming the new guest works. The menu includes **Android apps** and **Android settings / default Home** so you can switch back.
+- On your Android device, press Android Home (swipe from an edge to reveal navigation) and choose **PalmOS Android**. Use **Always** only after confirming the new guest works. Open **Android → Apps and launchers** or **Android → Settings and default Home** to switch back.
 - Volume Up/Down send Palm up/down by default. The menu can restore normal Android volume behavior. The real Android power button remains system-owned: screen off/background pauses the guest and saves its session/card, screen on/foreground resumes it. A separate Palm power key is available in the controls menu.
 - Audio is enabled by default, with a mute toggle. It uses the guest stereo PCM queue and a dedicated Android AudioTrack thread.
 - Virtual SD card: create a 64 MiB partitioned FAT16 image, import a raw 512-byte-sector card image up to 128 MiB, insert/eject it, or export it via the document picker. Data stays in the app-owned image; v0.3 can optionally place it on removable microSD. Save/eject before copying the image. A power loss between checkpoints may lose unsaved changes.
@@ -107,21 +119,21 @@ To exercise the actual guest UI, run `PALMOS_TEST_ROM=/path/to/repalm-paravirtua
 
 ## Version 0.3.1 fullscreen performance and key handling
 
-- **Display profiles:** open the controls menu and select Display profile. The original 480×720 mode remains the default and retains the existing guest ROM, session, card and preferences. Choose 320×480 for a compact screen with 56% fewer guest pixels, especially useful for apps that collapse the Graffiti input area. The compact profile uses its own ROM copy, session, SD image (including separate removable-media filenames) and settings; installed apps are not copied across profiles. The launcher saves the current guest before switching, closes, and must be reopened. Switch back at any time. No existing session is resized in place.
-- **Display refresh:** 30 fps presentation by default, selectable 60 fps in the controls menu. Guest CPU emulation and touch polling cadence are unchanged; skipped frames retain dirty rows for the next draw. Pending touch moves are coalesced.
+- **Display profiles:** select **Palm system → Display profile**. The original 480×720 mode remains the default and retains the existing guest ROM, session, card and preferences. Choose 320×480 for a compact screen with 56% fewer guest pixels, especially useful for apps that collapse the Graffiti input area. The compact profile uses its own ROM copy, session, SD image (including separate removable-media filenames) and settings; installed apps are not copied across profiles. The launcher saves the current guest before switching, closes, and must be reopened. Switch back at any time. No existing session is resized in place.
+- **Display refresh:** 30 fps presentation by default, selectable 60 fps under **Preferences → Refresh rate**. Guest CPU emulation and touch polling cadence are unchanged; skipped frames retain dirty rows for the next draw. Pending touch moves are coalesced.
 - **Physical buttons:** one short Palm up/down pulse per completed Android volume press, regardless of hold duration. Repeated down events and duplicate releases are ignored; same-direction bounce within 150 ms is suppressed. Android volume mode remains available.
 - **Upgrade:** same signing key and application ID as v0.3. Device responsiveness is not yet measured. Fullscreen applications still execute in the emulated CPU; a lower guest resolution reduces the workload rather than guaranteeing a specific speedup.
 
 ## Version 0.3.2 Palm branding
 
 - A black startup screen with a blue Palm-inspired medallion remains visible until the first guest framebuffer is rendered. The same original tribute artwork is used for the launcher icon.
-- Open **⋮ → Palm lock-screen wallpaper**, review the preview and select **Apply**. Android 4.4 (API 19) exposes a shared system wallpaper, so this also changes the Android Home wallpaper. Some OEM keyguards may use a separate background. Android 7+ uses the separate lock-wallpaper API. No PIN, pattern, keyguard, power button or unlock behavior is changed. The wallpaper is never applied automatically. Restore your previous wallpaper through Android Settings if desired.
+- Open **⋮ → Android → Palm lock-screen wallpaper**, review the preview and select **Apply**. Android 4.4 (API 19) exposes a shared system wallpaper, so this also changes the Android Home wallpaper. Some OEM keyguards may use a separate background. Android 7+ uses the separate lock-wallpaper API. No PIN, pattern, keyguard, power button or unlock behavior is changed. The wallpaper is never applied automatically. Restore your previous wallpaper through Android Settings if desired.
 - The artwork is an independently drawn tribute, not official Palm artwork or an indication of endorsement. The source generator is `tools/BrandArt.java`.
 - This version changes Java and resources only; session data, native emulator and signing identity are unchanged. For a local Java/resource-only build, `PALMOS_PREBUILT_NATIVE_LIB` can select a previously compiled matching x86 core; CI still builds the native library from source. Lock-screen appearance needs verification on the physical Dell.
 
 ## Version 0.3.3 battery diagnostics and ROM library (battery hooks superseded in 0.3.4)
 
-- **ROM library / open BIN:** import another compatible `.bin` or `.rom` while a guest is running. The selected file is checked before switching, stored as a new guest, and the current session/card is saved before restarting. Each guest has its own full/compact profile, private session and card image, preferences and unique removable microSD filename. The original installation retains its existing filenames and data. Return to it using the ROM library. Imported files are retained if a guest cannot boot. Keep backups; multiple sessions consume storage.
+- **Palm system → ROM library** lets you import another compatible `.bin` or `.rom` while a guest is running. The selected file is checked before switching, stored as a new guest, and the current session/card is saved before restarting. Each guest has its own full/compact profile, private session and card image, preferences and unique removable microSD filename. The original installation retains its existing filenames and data. Return to it using the ROM library. Imported files are retained if a guest cannot boot. Keep backups; multiple sessions consume storage.
 - ROM file extension alone does not establish compatibility. The current ARM PV core still requires a rePalm paravirtualized image; recognized Tungsten E2/FrankenE2 NOR ROMs require additional matching NAND support, and classic 68K Palm ROMs require a separate emulator integration. Unsupported files are rejected without replacing the running guest.
 - **Battery:** the public ARM battery API now returns a compatibility voltage proportional to actual charge (3.70–4.20 V); read-only PACE calls that request only percentage/plug status/voltage are handled directly as well. Android's instantaneous voltage remains separate in diagnostics. The method follows the [rePalm author's discussion of Palm OS 5 battery compatibility](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm). The undocumented HAL/V40 entry points are counted, not modified, until their ABI can be established for the ROM in use. Tap the Android battery menu entry for call counts and applied updates, and enable **Show Android battery overlay** for an accurate, clearly labelled host indicator if the guest launcher uses an unhandled battery path.
 - Hardware guest icon behavior and actual alternate-ROM boot/switching still require on-device testing.
@@ -138,7 +150,7 @@ To exercise the actual guest UI, run `PALMOS_TEST_ROM=/path/to/repalm-paravirtua
 2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. For the original Dell, expect Venue 7, `x86`, `19`; use the appropriate ABI on other models.
 3. Install the APK: `adb install -r PalmOS-Android-0.4.1-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
-5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Android, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
+5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Android, tap **⋮**, select **Open ROM**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.
 7. For diagnostic logs: `adb logcat -s AndroidRuntime libc DEBUG` and `adb shell dumpsys package com.palmosdell.launcher`.
 

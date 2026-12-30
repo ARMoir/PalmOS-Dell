@@ -9,7 +9,7 @@ c++ -std=c++17 -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
   tools/netlib-test.cpp -o host-build/netlib-test
 host-build/netlib-test
 mkdir -p host-build/classes
-javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java app/src/main/java/com/palmosdell/RomLibrary.java tools/RomLibraryCheck.java app/src/main/java/com/palmosdell/InstallResult.java tools/CardImportCheck.java
+javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java app/src/main/java/com/palmosdell/RomLibrary.java tools/RomLibraryCheck.java app/src/main/java/com/palmosdell/InstallResult.java tools/CardImportCheck.java app/src/main/java/com/palmosdell/Controls.java tools/ControlsCheck.java
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HostCheck
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardImportCheck
 
@@ -30,6 +30,7 @@ java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.Hardwa
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HardwareCheck "$fixture" compact
 java -cp host-build/classes com.palmosdell.VolumeTapCheck
 java -cp host-build/classes com.palmosdell.RomLibraryCheck
+java -cp host-build/classes com.palmosdell.ControlsCheck
 
 # Optional emulator UI coverage. Use a new, temporary session only.
 if [[ -n "${PALMOS_TEST_ROM:-}" ]]; then
