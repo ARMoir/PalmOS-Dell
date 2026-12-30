@@ -15,8 +15,11 @@ java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardIm
 
 fixture=$(mktemp -d)
 trap 'rm -rf "$fixture"' EXIT
-java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.PvCheck "$fixture"
-java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.PvCheck "$fixture"
+for mb in 32 64 128; do
+  for mode in cold resume; do
+    java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.PvCheck "$fixture" "$mb"
+  done
+done
 
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardCheck "$fixture"
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardCheck "$fixture"
@@ -30,10 +33,15 @@ java -cp host-build/classes com.palmosdell.RomLibraryCheck
 
 # Optional emulator UI coverage. Use a new, temporary session only.
 if [[ -n "${PALMOS_TEST_ROM:-}" ]]; then
-  javac -cp host-build/classes -d host-build/classes tools/LauncherBatteryCheck.java tools/RealRomBatteryCheck.java tools/GuestNetworkCheck.java
+  javac -cp host-build/classes -d host-build/classes tools/LauncherBatteryCheck.java tools/RealRomBatteryCheck.java tools/GuestNetworkCheck.java tools/MemoryProfileCheck.java
   java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.RealRomBatteryCheck "$PALMOS_TEST_ROM"
   for mode in cold resume; do
     java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.LauncherBatteryCheck "$PALMOS_TEST_ROM" "$fixture/launcher.session" "$mode"
   done
   java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.GuestNetworkCheck "$PALMOS_TEST_ROM" "$fixture/launcher.session"
+  for mb in 64 128; do
+    for mode in cold resume; do
+      java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.MemoryProfileCheck "$PALMOS_TEST_ROM" "$fixture/memory-$mb.session" "$mb" "$mode"
+    done
+  done
 fi

@@ -9,6 +9,8 @@ final class Core {
     static native int start(String romPath, String statePath);
     static native int startWithCard(String romPath,String statePath,String cardPath,String cardId);
     static native int startProfile(String rom,String state,String card,String id,boolean compact);
+    static native int startMemoryProfile(String rom,String state,String card,String id,boolean compact,int ramMb);
+    static native long[] memoryDiagnostics();
     static native void refresh();
     static native void audioEnabled(boolean enabled);
     static native int takeAudio(short[] samples);
@@ -27,6 +29,7 @@ final class Core {
     static native void tapKey(int key);
     static native int install(String path);
     static native boolean softReset();
+    static native boolean warmReset();
     static native int copyToCard(String stagedImage,String source,String filename);
     static native boolean save(String path);
 }

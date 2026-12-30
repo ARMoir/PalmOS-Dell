@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <jni.h>
 #include <algorithm>
+#include <array>
+#include "syscall_dispatch.h"
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
@@ -11,6 +13,7 @@
 #include "md5.h"
 
 void hostInvalidateBatteryCode(ArmCpu* cpu);
+bool palmMemoryProbe(SyscallDispatch* sd,std::array<int64_t,6>& out);
 #include "pace.h"
 #include "netlib.h"
 #include "syscall_68k.h"
@@ -30,8 +33,8 @@ void hostInvalidateBatteryCode(ArmCpu* cpu);
 
 namespace {
 int W=480, H=720;
-constexpr uint32_t RAM=32u<<20;
-constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=64u<<20;
+uint32_t RAM=32u<<20;
+constexpr size_t MAX_ROM=16u<<20, MAX_SESSION=160u<<20;
 DisplayMode MODE=DisplayMode::mode_480x720;
 // Upstream SoC has no complete teardown; use exactly one guest per process.
 // The September 28 2026 rePalm PV driver uses literal Thumb MOVS
@@ -44,7 +47,7 @@ struct HostBattery {
 } battery;
 constexpr size_t PLUGGED_OFFSET=0x19420, PERCENT_OFFSET=0x19424;
 bool guestRam(uint32_t addr,uint32_t size) {
-    return addr>=0x20000000u && addr-0x20000000u<=RAM-size;
+    return size<=RAM && addr>=0x20000000u && addr-0x20000000u<=RAM-size;
 }
 bool guestByte(ArmCpu* cpu,uint32_t addr,uint8_t& value,bool write) {
     return guestRam(addr,1)&&cpuMemOpExternal(cpu,&value,addr,1,write);
@@ -132,12 +135,14 @@ int inspectRom(const std::vector<uint8_t>& data) {
     if(info.GetDeviceType()==DeviceType5::deviceTypePV)return 0;
     return info.GetDeviceType()==DeviceType5::deviceTypeInvalid?-2:-4;
 }
-int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720) {
-    if(soc) { if(MODE!=mode)return -3; soc->SetFramebufferDirty(); return 0; }
+int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720,int ramMb=32) {
+    if(ramMb!=32 && ramMb!=64 && ramMb!=128)return -6;
+    const uint32_t requestedRam=static_cast<uint32_t>(ramMb)<<20;
+    if(soc) { if(MODE!=mode||RAM!=requestedRam)return -3; soc->SetFramebufferDirty(); return 0; }
     if(!read(path(env,romPath),rom,MAX_ROM)) return -1;
     int romCheck=inspectRom(rom);
     if(romCheck!=0){rom.clear();return romCheck;}
-    MODE=mode;
+    MODE=mode;RAM=requestedRam;
     auto display=deviceConfigurationDisplayConfigForMode(MODE);
     W=display.width;H=display.height;
     pixels.assign(W*H,static_cast<jint>(0xff000000));
@@ -207,6 +212,17 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startWithCard(JNIEnv*
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startProfile(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id,jboolean compact) {
     return startGuest(env,rom,state,path(env,card),path(env,id),compact?DisplayMode::mode_320x480:DisplayMode::mode_480x720);
+}
+extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_startMemoryProfile(JNIEnv* env,jclass,jstring rom,jstring state,jstring card,jstring id,jboolean compact,jint ramMb) {
+    return startGuest(env,rom,state,path(env,card),path(env,id),compact?DisplayMode::mode_320x480:DisplayMode::mode_480x720,ramMb);
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_memoryDiagnostics(JNIEnv* env,jclass) {
+    std::array<int64_t,6> values;values.fill(-1);
+    if(soc && systemStateIsUiInitialized(soc->GetSystemState()))palmMemoryProbe(soc->GetSyscallDispatch(),values);
+    jlong data[7]={soc?static_cast<jlong>(RAM):0,values[0],values[1],values[2],values[3],values[4],values[5]};
+    jlongArray result=env->NewLongArray(7);
+    if(result)env->SetLongArrayRegion(result,0,7,data);
+    return result;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_refresh(JNIEnv*,jclass) { if(soc) soc->SetFramebufferDirty(); }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_audioEnabled(JNIEnv*,jclass,jboolean enabled) {
@@ -295,15 +311,20 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_tapKey(JNIEnv*,jclass
         soc->KeyDown(static_cast<KeyId>(key));soc->KeyUp(static_cast<KeyId>(key));
     }
 }
-extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_softReset(JNIEnv*,jclass) {
+static jboolean resetGuest(bool warm) {
     if(!soc)return JNI_FALSE;
     netLibReset();
+    // Match upstream UARM "no extensions": jam Up before reset so the
+    // boot-time key sample sees it for two seconds of guest time.
+    if(warm)soc->JamKey(keyIdUp,2000);
     soc->Reset(); // hardware reset; RAM and persistent databases are retained
     soc->ApplyBattery();
     audioQueueClear(audio);
     soc->SetFramebufferDirty();
     return JNI_TRUE;
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_softReset(JNIEnv*,jclass) {return resetGuest(false);}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_warmReset(JNIEnv*,jclass) {return resetGuest(true);}
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_install(JNIEnv* env,jclass,jstring file) {
     if(!soc || !systemStateIsUiInitialized(soc->GetSystemState())) return -7;
     std::vector<uint8_t> data; if(!read(path(env,file),data,16u<<20)) return -2;

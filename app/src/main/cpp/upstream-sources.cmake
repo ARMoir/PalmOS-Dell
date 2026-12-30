@@ -89,7 +89,7 @@ set(UPSTREAM_SOURCES
     ${UPSTREAM}/src/uarm/uarm/cp15mmu.cpp
     ${UPSTREAM}/src/uarm/uarm/cp15mpu.cpp
     ${UPSTREAM}/src/uarm/uarm/memcpy.cpp
-    ${UPSTREAM}/src/uarm/uarm/syscall_dispatch.cpp
+    memory_probe.cpp
     ${UPSTREAM}/src/uarm/uarm/db_installer.cpp
     ${UPSTREAM}/src/uarm/uarm/audio_queue.cpp
     ${UPSTREAM}/src/uarm/uarm/db_list.cpp

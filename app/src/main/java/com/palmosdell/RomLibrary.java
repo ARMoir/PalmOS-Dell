@@ -18,10 +18,16 @@ final class RomLibrary {
         return slot.isEmpty()?files:new File(library,slot);
     }
     File rom(String slot,boolean compact){return new File(root(slot),compact?"guest-compact.rom":"guest.rom");}
-    File state(String slot,boolean compact){return new File(root(slot),compact?"guest-compact.session":"guest.session");}
-    File card(String slot,boolean compact){return new File(root(slot),compact?"card-compact.img":"card.img");}
-    String prefs(String slot,boolean compact){return (compact?"palm-settings-compact":"palm-settings")+(slot.isEmpty()?"":"-"+slot);}
-    String externalCard(String slot,boolean compact){return "palm-card"+(slot.isEmpty()?"":"-"+slot)+(compact?"-compact":"")+".img";}
+    static boolean validRam(int mb){return mb==32||mb==64||mb==128;}
+    static String ramSuffix(int mb){if(!validRam(mb))throw new IllegalArgumentException("Invalid RAM profile");return mb==32?"":"-ram"+mb;}
+    File state(String slot,boolean compact){return state(slot,compact,32);}
+    File state(String slot,boolean compact,int mb){return new File(root(slot),(compact?"guest-compact":"guest")+ramSuffix(mb)+".session");}
+    File card(String slot,boolean compact){return card(slot,compact,32);}
+    File card(String slot,boolean compact,int mb){return new File(root(slot),(compact?"card-compact":"card")+ramSuffix(mb)+".img");}
+    String prefs(String slot,boolean compact){return prefs(slot,compact,32);}
+    String prefs(String slot,boolean compact,int mb){return (compact?"palm-settings-compact":"palm-settings")+(slot.isEmpty()?"":"-"+slot)+ramSuffix(mb);}
+    String externalCard(String slot,boolean compact){return externalCard(slot,compact,32);}
+    String externalCard(String slot,boolean compact,int mb){return "palm-card"+(slot.isEmpty()?"":"-"+slot)+(compact?"-compact":"")+ramSuffix(mb)+".img";}
     boolean exists(String slot){return valid(slot)&&(rom(slot,false).isFile()||rom(slot,true).isFile());}
     boolean availableProfile(String slot,boolean preferred){return rom(slot,preferred).isFile()?preferred:!preferred;}
     List<String> slots() {

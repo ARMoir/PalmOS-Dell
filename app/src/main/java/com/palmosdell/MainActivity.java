@@ -1,6 +1,7 @@
 package com.palmosdell;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.AlertDialog;
 import android.app.WallpaperManager;
 import android.content.BroadcastReceiver;
@@ -66,7 +67,7 @@ public final class MainActivity extends Activity {
     static final int ROM_REQUEST=1, APP_REQUEST=2, CARD_REQUEST=3, EXPORT_CARD=4, COPY_APPS=5;
     private static final int MAX_BATCH=32;
     private volatile boolean destroyed;
-    private int WIDTH=480, HEIGHT=720;
+    private int WIDTH=480, HEIGHT=720, ramMb=32;
     private boolean compact, switchingProfile;
     private volatile boolean limitRefresh=true;
     private long lastFrameAttempt;
@@ -137,15 +138,16 @@ public final class MainActivity extends Activity {
         romSlot=profilePrefs.getString("romSlot",RomLibrary.ORIGINAL);
         if(!RomLibrary.valid(romSlot)||(!romSlot.isEmpty()&&!romLibrary.exists(romSlot)))romSlot=RomLibrary.ORIGINAL;
         compact=profilePrefs.getBoolean("compact",false);
+        ramMb=profilePrefs.getInt("ramMb",32);if(!RomLibrary.validRam(ramMb))ramMb=32;
         if(romLibrary.exists(romSlot)&&!romLibrary.rom(romSlot,compact).isFile())compact=romLibrary.availableProfile(romSlot,compact);
         WIDTH=compact?320:480; HEIGHT=compact?480:720;
         frameBuffer=new int[WIDTH*HEIGHT];
-        prefs=getSharedPreferences(romLibrary.prefs(romSlot,compact),MODE_PRIVATE);
+        prefs=getSharedPreferences(romLibrary.prefs(romSlot,compact,ramMb),MODE_PRIVATE);
         limitRefresh=prefs.getBoolean("limitRefresh",true);
         batteryOverlay=prefs.getBoolean("batteryOverlay",false);
         audioWanted=prefs.getBoolean("audio",true); volumeNavigation=prefs.getBoolean("volumeNav",true);
-        rom=profileRom(compact); state=romLibrary.state(romSlot,compact);
-        internalCard=romLibrary.card(romSlot,compact); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
+        rom=profileRom(compact); state=romLibrary.state(romSlot,compact,ramMb);
+        internalCard=romLibrary.card(romSlot,compact,ramMb); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
         fastMode=prefs.getBoolean("fastMode",false);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
@@ -187,9 +189,12 @@ public final class MainActivity extends Activity {
         List<String> labels=new ArrayList<>(); List<Runnable> actions=new ArrayList<>();
         add(labels,actions,"ROM library / open BIN",this::showRomLibrary);
         add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
+        add(labels,actions,"Guest RAM: "+ramMb+" MB (switch)",this::showMemoryMenu);
         if(booted) {
             add(labels,actions,"Install PRC / PDB (single or batch)",()->pick(APP_REQUEST));
-            add(labels,actions,"Soft reset Palm OS",this::confirmReset);
+            add(labels,actions,"Soft reset Palm OS",()->confirmReset(false));
+            add(labels,actions,"Warm reset (skip startup extensions)",()->confirmReset(true));
+            add(labels,actions,"Memory diagnostics",this::showMemoryDiagnostics);
             add(labels,actions,"Save session",()->saveGuest(true));
             add(labels,actions,"Palm hardware keys",this::showKeys);
             add(labels,actions,audioWanted?"Mute audio":"Enable audio",()->{audioWanted=!audioWanted; prefs.edit().putBoolean("audio",audioWanted).apply(); syncAudio();});
@@ -261,7 +266,7 @@ public final class MainActivity extends Activity {
     }
     private static void add(List<String> labels,List<Runnable> actions,String label,Runnable action) { labels.add(label); actions.add(action); }
     private File profileRom(boolean small) {return romLibrary.rom(romSlot,small);}
-    private String externalImageName(){return romLibrary.externalCard(romSlot,compact);}
+    private String externalImageName(){return romLibrary.externalCard(romSlot,compact,ramMb);}
     private String slotLabel(String slot) {
         return profilePrefs.getString("romName-"+slot,slot.isEmpty()?"Original PalmOS":"PalmOS "+slot.substring(0,8));
     }
@@ -333,6 +338,58 @@ public final class MainActivity extends Activity {
                 message("Profile switch failed: "+e.getMessage());
                 runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});
             }
+        });
+    }
+    private void showMemoryMenu(){
+        int[] sizes={32,64,128};
+        String[] labels=new String[3];
+        for(int i=0;i<sizes.length;i++){
+            int size=sizes[i];boolean exists=romLibrary.state(romSlot,compact,size).isFile();
+            labels[i]=size+" MB"+(size==ramMb?" (current)":exists?" (saved session)":" (new session)");
+        }
+        new AlertDialog.Builder(this).setTitle("Guest RAM").setItems(labels,(d,i)->{
+            int size=sizes[i];if(size==ramMb)return;
+            String explanation="Switch to "+size+" MB? Each RAM size has a separate Palm session, apps, preferences and SD image. Your existing session will be saved and can be reopened by selecting its original RAM size. A new profile starts with the same ROM but no installed apps.";
+            if(size==128)explanation+="\n\n128 MB uses more Android memory; on older tablets 64 MB may work better.";
+            new AlertDialog.Builder(this).setTitle("Switch guest memory?")
+                .setMessage(explanation).setNegativeButton("Cancel",null)
+                .setPositiveButton("Save and switch",(x,y)->switchMemory(size)).show();
+        }).setNegativeButton("Cancel",null).show();
+    }
+    private void switchMemory(int size){
+        if(busy||switchingProfile||size==ramMb||!RomLibrary.validRam(size))return;
+        busy=true;switchingProfile=true;volumeTap.reset();updateUi();
+        running=false;WORKER.removeCallbacks(tick);syncAudio();
+        WORKER.post(()->{
+            try{
+                if(booted&&!saveOnWorker(false))throw new IOException("Current session or card could not be saved");
+                if(!profilePrefs.edit().putInt("ramMb",size).commit())throw new IOException("Cannot save RAM selection");
+                runOnUiThread(()->{finish();android.os.Process.killProcess(android.os.Process.myPid());});
+            }catch(Exception e){message("RAM switch failed: "+e.getMessage());runOnUiThread(()->{switchingProfile=false;busy=false;updateUi();startRunning();});}
+        });
+    }
+    private String memorySize(long bytes){
+        if(bytes<0)return "Unavailable";
+        return String.format(Locale.US,"%,d KiB (%.2f MiB)",bytes/1024,bytes/1048576.0);
+    }
+    private void showMemoryDiagnostics(){
+        if(busy||!booted)return;
+        busy=true;updateUi();
+        WORKER.post(()->{
+            long[] mem=Core.memoryDiagnostics();
+            ActivityManager manager=(ActivityManager)getSystemService(ACTIVITY_SERVICE);
+            ActivityManager.MemoryInfo info=new ActivityManager.MemoryInfo();
+            if(manager!=null)manager.getMemoryInfo(info);
+            String detail="Guest RAM: "+memorySize(mem[0])
+                +"\n\nPalm memory card RAM: "+memorySize(mem[1])
+                +"\nPalm storage free: "+memorySize(mem[2])
+                +"\n\nDynamic heap total: "+memorySize(mem[3])
+                +"\nDynamic heap free: "+memorySize(mem[4])
+                +"\nLargest dynamic block: "+memorySize(mem[5])
+                +"\nLargest storage heap block: "+memorySize(mem[6])
+                +"\n\nAndroid available RAM: "+(manager!=null?memorySize(info.availMem):"Unavailable")
+                +"\n\nPalm values are reported by guest APIs, not Android. If unavailable, return to Palm Home and try again.";
+            finishOperation("Memory diagnostics",detail);
         });
     }
     private NetworkInfo activeNetwork() {
@@ -480,7 +537,7 @@ public final class MainActivity extends Activity {
         for(File dir:externalDirs()) if(dir!=null && selected.equals(new File(dir,externalImageName())) && dir.isDirectory() && dir.canWrite())return true;
         return false;
     }
-    private File cardMarker(File image){return new File(image.getParentFile(),compact?"palm-card-compact.id":"palm-card.id");}
+    private File cardMarker(File image){return new File(image.getParentFile(),ramMb==32?(compact?"palm-card-compact.id":"palm-card.id"):image.getName()+".id");}
     private boolean cardMatches() {
         if(!cardAvailable()) return false;
         if(card.equals(internalCard))return true;
@@ -751,16 +808,16 @@ public final class MainActivity extends Activity {
         }catch(Exception e){finishOperation("SD copy failed",e.getMessage()+"\nNo files from this batch committed to the original image.");}
         finally{if(stagedImage!=null)stagedImage.delete();if(source!=null)source.delete();}
     }
-    private void confirmReset(){
-        new AlertDialog.Builder(this).setTitle("Soft reset Palm OS?")
-            .setMessage("Restart Palm OS, not Android. Installed apps, saved databases and SD files are retained. Unsaved work in the current Palm app may be lost.")
+    private void confirmReset(boolean warm){
+        new AlertDialog.Builder(this).setTitle(warm?"Warm reset Palm OS?":"Soft reset Palm OS?")
+            .setMessage(warm?"Restart Palm OS while holding Up during boot to skip startup extensions where supported. Installed apps and databases are retained. Disable or remove UDMH before a normal reset. Unsaved work may be lost.":"Restart Palm OS, not Android. Installed apps, saved databases and SD files are retained. Unsaved work in the current Palm app may be lost.")
             .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,i)->{
                 if(busy||!booted)return;
                 busy=true;updateUi();volumeTap.reset();
                 WORKER.post(()->{
                     if(!saveOnWorker(false)){finishOperation("Reset cancelled","Could not save the current session. Check available storage first.");return;}
                     Core.pen(0,0,false);for(int k=1;k<=10;k++)Core.key(k,false);
-                    if(Core.softReset())message("Palm OS restarting");
+                    if(warm?Core.warmReset():Core.softReset())message(warm?"Palm OS warm reset":"Palm OS restarting");
                     else message("Palm OS reset failed");
                     runOnUiThread(()->{busy=false;updateUi();});
                 });
@@ -810,11 +867,11 @@ public final class MainActivity extends Activity {
         boolean wantsCard=prefs.getBoolean("cardInserted",false);
         boolean insert=wantsCard&&cardMatches()&&card.isFile();
         if(wantsCard&&!insert)message("Saved SD image unavailable; reconnect microSD and insert the card manually");
-        int code=Core.startProfile(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""),compact);
+        int code=Core.startMemoryProfile(rom.getAbsolutePath(),state.getAbsolutePath(),insert?card.getAbsolutePath():"",prefs.getString("cardId",""),compact,ramMb);
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
         // Keep the ROM and session for recovery even if the guest fails to start.
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Android to change display profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {
