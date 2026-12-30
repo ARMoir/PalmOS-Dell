@@ -5,6 +5,7 @@ import android.app.AlertDialog;
 import android.app.WallpaperManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.SharedPreferences;
@@ -57,11 +58,14 @@ import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 import java.util.HashSet;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class MainActivity extends Activity {
-    static final int ROM_REQUEST=1, APP_REQUEST=2, CARD_REQUEST=3, EXPORT_CARD=4;
+    static final int ROM_REQUEST=1, APP_REQUEST=2, CARD_REQUEST=3, EXPORT_CARD=4, COPY_APPS=5;
+    private static final int MAX_BATCH=32;
+    private volatile boolean destroyed;
     private int WIDTH=480, HEIGHT=720;
     private boolean compact, switchingProfile;
     private volatile boolean limitRefresh=true;
@@ -184,7 +188,8 @@ public final class MainActivity extends Activity {
         add(labels,actions,"ROM library / open BIN",this::showRomLibrary);
         add(labels,actions,compact?"Display profile: 320 × 480 (switch)":"Display profile: 480 × 720 (switch)",this::showProfileMenu);
         if(booted) {
-            add(labels,actions,"Install PRC / PDB",()->pick(APP_REQUEST));
+            add(labels,actions,"Install PRC / PDB (single or batch)",()->pick(APP_REQUEST));
+            add(labels,actions,"Soft reset Palm OS",this::confirmReset);
             add(labels,actions,"Save session",()->saveGuest(true));
             add(labels,actions,"Palm hardware keys",this::showKeys);
             add(labels,actions,audioWanted?"Mute audio":"Enable audio",()->{audioWanted=!audioWanted; prefs.edit().putBoolean("audio",audioWanted).apply(); syncAudio();});
@@ -371,16 +376,14 @@ public final class MainActivity extends Activity {
         if(busy || !booted || switchingProfile)return;
         busy=true;updateUi();
         WORKER.post(()->{
-            File tmp=new File(getCacheDir(),"NetCheck.prc");
+            File tmp=null;
             try {
+                tmp=File.createTempFile("net-check-",".prc",getCacheDir());
                 try(InputStream in=getAssets().open("NetCheck.prc");FileOutputStream out=new FileOutputStream(tmp)) {
                     transfer(in,out,65536);
                 }
-                int result=Core.install(tmp.getAbsolutePath());
-                if(result<0)throw new IOException("Palm installer code "+result);
-                if(saveOnWorker(false))message("Open Net Check in Palm Home → Unfiled to test example.com over HTTP.");
-            }catch(IOException e){message("Net Check install failed: "+e.getMessage());}
-            finally{tmp.delete();runOnUiThread(()->{busy=false;updateUi();});}
+                new InstallJob(tmp,"NetCheck.prc").run();
+            }catch(IOException e){if(tmp!=null)tmp.delete();finishOperation("Install failed",e.getMessage());}
         });
     }
     private void showNetworkMenu() {
@@ -429,10 +432,7 @@ public final class MainActivity extends Activity {
                     break;
                 }
                 final File downloaded=tmp;tmp=null;
-                WORKER.post(()->{
-                    try {int code=Core.install(downloaded.getAbsolutePath());message(code>=0?"Palm download installed (code "+code+")":"Download is not installable (code "+code+")");if(code>=0)saveOnWorker(false);}
-                    finally {downloaded.delete();runOnUiThread(()->{busy=false;updateUi();});}
-                });
+                WORKER.post(()->new InstallJob(downloaded,"Downloaded database").run());
             }catch(Exception e){message("Download failed: "+e.getMessage());runOnUiThread(()->{busy=false;updateUi();});}
             finally{if(con!=null)con.disconnect();if(tmp!=null)tmp.delete();}
         },"Palm download").start();
@@ -544,6 +544,10 @@ public final class MainActivity extends Activity {
             add(labels,actions,"Create 64 MB FAT16 card",()->confirmReplace(()->createCard()));
             add(labels,actions,"Import raw SD image (up to 128 MB)",()->confirmReplace(()->pick(CARD_REQUEST)));
         }
+        if(card.isFile()) add(labels,actions,"Copy PRC / PDB to SD card",()->{
+            if(mounted){message("Eject the Palm SD card first to safely copy files");return;}
+            pick(COPY_APPS);
+        });
         if(card.isFile()) add(labels,actions,"Export card image",()->{
             Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT); i.setType("application/octet-stream"); i.addCategory(Intent.CATEGORY_OPENABLE); i.putExtra(Intent.EXTRA_TITLE,"palm-card.img");
             try {startActivityForResult(i,EXPORT_CARD);}catch(Exception e){message("No file picker available");}
@@ -581,11 +585,13 @@ public final class MainActivity extends Activity {
         if(mounted) saveOnWorker(false); message(mounted?"Virtual SD card inserted":"Unable to mount SD card");
     }
     private void ejectCard() { WORKER.post(()->{if(cardMatches() && Core.ejectCard(card.getAbsolutePath())) {mounted=false; prefs.edit().putBoolean("cardInserted",false).commit(); saveOnWorker(false); message("Card ejected");} else message("Card could not be saved; not ejected");}); }
+    private boolean appRequest(int request){return request==APP_REQUEST||request==COPY_APPS;}
+    private boolean palmFile(String name){String lower=name.toLowerCase(Locale.US);return lower.endsWith(".prc")||lower.endsWith(".pdb");}
     private void pick(int request) {
         boolean modern=Build.VERSION.SDK_INT>=23;
         String[] choices=modern?new String[]{"Android document picker","Browse Downloads / local storage","Browse removable microSD"}
                                :new String[]{"Browse Downloads / local storage","Android document picker","Browse removable microSD"};
-        new AlertDialog.Builder(this).setTitle("Choose a file").setItems(choices,(d,i)->{
+        new AlertDialog.Builder(this).setTitle(appRequest(request)?"Choose one or more PRC / PDB files":"Choose a file").setItems(choices,(d,i)->{
             if(i==(modern?1:0)) browse(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),request);
             else if(i==2) {
                 List<File> volumes=removableDirs();
@@ -595,19 +601,46 @@ public final class MainActivity extends Activity {
                 for(int n=0;n<4 && dir.getParentFile()!=null;n++)dir=dir.getParentFile();
                 browse(dir,request);
             } else {Intent intent=new Intent(Intent.ACTION_OPEN_DOCUMENT); intent.setType("*/*"); intent.addCategory(Intent.CATEGORY_OPENABLE);
+                if(appRequest(request))intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true);
                 try {startActivityForResult(intent,request);}catch(Exception e){message("No document picker available");}}
         }).show();
     }
     private void browse(File dir,int request) {
         File[] files=dir.listFiles(); List<String> names=new ArrayList<>(); List<File> paths=new ArrayList<>();
         File parent=dir.getParentFile(); if(parent!=null) {names.add(".. (parent)");paths.add(parent);}
-        if(files!=null) {Arrays.sort(files,(a,b)->a.getName().compareToIgnoreCase(b.getName())); for(File f:files) {if(!f.isHidden() && (f.isDirectory() || f.isFile())) {names.add((f.isDirectory()?"▸ ":"")+f.getName());paths.add(f);}}}
+        if(files!=null) {Arrays.sort(files,(a,b)->a.getName().compareToIgnoreCase(b.getName())); for(File f:files) {if(!f.isHidden() && (f.isDirectory() || (f.isFile()&&(!appRequest(request)||palmFile(f.getName()))))) {names.add((f.isDirectory()?"▸ ":"")+f.getName());paths.add(f);}}}
         if(files==null) message("Folder cannot be read; try the document picker.");
-        new AlertDialog.Builder(this).setTitle(dir.getAbsolutePath()).setItems(names.toArray(new String[0]),(d,i)->{File f=paths.get(i);if(f.isDirectory())browse(f,request);else importFile(Uri.fromFile(f),request);}).setNegativeButton("Cancel",null).show();
+        AlertDialog.Builder builder=new AlertDialog.Builder(this).setTitle(dir.getAbsolutePath())
+            .setItems(names.toArray(new String[0]),(d,i)->{File f=paths.get(i);if(f.isDirectory())browse(f,request);else importFile(Uri.fromFile(f),request);})
+            .setNegativeButton("Cancel",null);
+        if(appRequest(request))builder.setNeutralButton("Select multiple",(d,i)->selectLocalApps(dir,paths,request));
+        builder.show();
+    }
+    private void selectLocalApps(File dir,List<File> paths,int request){
+        List<File> files=new ArrayList<>();List<String> names=new ArrayList<>();
+        for(File f:paths)if(f.isFile()&&palmFile(f.getName())){files.add(f);names.add(f.getName());}
+        if(files.isEmpty()){message("No PRC or PDB files in this folder");browse(dir,request);return;}
+        boolean[] checked=new boolean[files.size()];
+        new AlertDialog.Builder(this).setTitle("Select Palm databases")
+            .setMultiChoiceItems(names.toArray(new String[0]),checked,(d,i,value)->checked[i]=value)
+            .setNegativeButton("Cancel",null).setNeutralButton("Back",(d,i)->browse(dir,request))
+            .setPositiveButton(request==COPY_APPS?"Copy":"Install",(d,i)->{
+                List<Uri> uris=new ArrayList<>();
+                for(int n=0;n<files.size();n++)if(checked[n])uris.add(Uri.fromFile(files.get(n)));
+                importApps(uris,request);
+            }).show();
     }
     @Override protected void onActivityResult(int request,int result,Intent data) {
         super.onActivityResult(request,result,data);
-        if(result!=RESULT_OK || data==null || data.getData()==null) return;
+        if(result!=RESULT_OK || data==null) return;
+        if(appRequest(request)){
+            List<Uri> uris=new ArrayList<>();
+            ClipData clip=data.getClipData();
+            if(clip!=null)for(int i=0;i<clip.getItemCount();i++){Uri uri=clip.getItemAt(i).getUri();if(uri!=null&&!uris.contains(uri))uris.add(uri);}
+            if(data.getData()!=null&&!uris.contains(data.getData()))uris.add(data.getData());
+            importApps(uris,request);return;
+        }
+        if(data.getData()==null)return;
         if(request==EXPORT_CARD) {Uri dest=data.getData(); WORKER.post(()->{
             if(!cardMatches() || !Core.saveCard(card.getAbsolutePath())) {message("Card save failed");return;}
             try(InputStream in=new FileInputStream(card);OutputStream out=getContentResolver().openOutputStream(dest)) {
@@ -617,7 +650,7 @@ public final class MainActivity extends Activity {
     }
     private void importFile(Uri uri,int request) {
         if(busy||switchingProfile)return;
-        if(request==APP_REQUEST && !booted) return;
+        if(appRequest(request)){importApps(Arrays.asList(uri),request);return;}
         if(request==CARD_REQUEST && (!booted || mounted)) return;
         if(request==ROM_REQUEST){importRom(uri);return;}
         busy=true; updateUi();
@@ -626,10 +659,112 @@ public final class MainActivity extends Activity {
             try {
                 copy(uri,tmp,request==CARD_REQUEST?VirtualCard.MAX_BYTES:16L*1024*1024);
                 if(request==CARD_REQUEST) storeCard(tmp);
-                else {int code=Core.install(tmp.getAbsolutePath());message(code==0?"Palm application installed":code==1?"Installed; guest reports reset required":"Install failed (code "+code+")"); if(code>=0)saveOnWorker(false);}
             }catch(Exception e){message("Import failed: "+e.getMessage());}
             finally{tmp.delete();runOnUiThread(()->{busy=false;updateUi();});}
         });
+    }
+    private void finishOperation(String title,String detail){
+        runOnUiThread(()->{
+            busy=false;updateUi();
+            if(!destroyed&&!isFinishing())new AlertDialog.Builder(this).setTitle(title)
+                .setMessage(detail).setPositiveButton("OK",null).show();
+        });
+    }
+    private void importApps(List<Uri> uris,int request){
+        if(busy||switchingProfile||!booted||uris.isEmpty())return;
+        if(uris.size()>MAX_BATCH){message("Select at most "+MAX_BATCH+" files at once");return;}
+        if(request==COPY_APPS&&(mounted||!cardMatches())){message("Eject the correct Palm SD image first");return;}
+        final List<Uri> selected=new ArrayList<>(uris);
+        busy=true;updateUi();
+        if(request==COPY_APPS)WORKER.post(()->copyAppsToCard(selected));
+        else WORKER.post(()->new InstallJob(selected).run());
+    }
+    // Each failed -7 attempt occurs before any database mutation. Never retry
+    // other errors or an already successful import. Yield to the normal tick
+    // between attempts, including after returning from the document picker.
+    private final class InstallJob implements Runnable {
+        final List<Uri> sources;
+        final StringBuilder report=new StringBuilder();
+        int index=0,attempts=0,successes=0;
+        boolean needsReset=false;
+        long deadline=0;
+        File staged;
+        String name;
+        InstallJob(List<Uri> sources){this.sources=sources;}
+        InstallJob(File file,String name){this.sources=new ArrayList<>();this.staged=file;this.name=name;}
+        @Override public void run(){
+            if(destroyed){if(staged!=null)staged.delete();return;}
+            if(staged==null){
+                if(index>=sources.size()){complete();return;}
+                Uri uri=sources.get(index++);
+                name=selectedName(uri);
+                try{
+                    staged=File.createTempFile("palm-import-",".tmp",getCacheDir());
+                    copy(uri,staged,16L*1024*1024);
+                }catch(Exception e){record("Cannot read file: "+e.getMessage());return;}
+            }
+            if(deadline==0)deadline=SystemClock.uptimeMillis()+30000;
+            if(!running){
+                if(SystemClock.uptimeMillis()>=deadline){record("Palm OS is paused; reopen PalmOS Android and try again");return;}
+                WORKER.postDelayed(this,250);return;
+            }
+            int code=Core.install(staged.getAbsolutePath());
+            attempts++;
+            if(InstallResult.retry(code,attempts)&&SystemClock.uptimeMillis()<deadline){
+                if(attempts==1)message("Waiting for Palm OS. Return to Palm Home if an app or dialog is open.");
+                WORKER.postDelayed(this,750);return;
+            }
+            if(code>=0){successes++;needsReset|=code==1;}
+            record(InstallResult.describe(code));
+        }
+        void record(String result){
+            report.append(name).append(": ").append(result).append('\n');
+            if(staged!=null)staged.delete();
+            staged=null;attempts=0;deadline=0;
+            WORKER.postDelayed(this,100);
+        }
+        void complete(){
+            boolean saved=successes==0||saveOnWorker(false);
+            finishOperation("Palm installation — "+successes+" installed",report.toString()
+                +(needsReset?"\nUse Soft reset Palm OS from the emulator menu.":"")
+                +(saved?"":"\nSession could not be saved; check storage and save manually."));
+        }
+    }
+    private void copyAppsToCard(List<Uri> selected){
+        File stagedImage=null,source=null;File target=card;
+        try{
+            if(mounted||!cardMatches())throw new IOException("Eject the correct Palm SD card first");
+            stagedImage=File.createTempFile("palm-sd-import-",".img",target.getParentFile());
+            CardStorage.copyImage(target,stagedImage);
+            for(Uri uri:selected){
+                String name=selectedName(uri);
+                if(!palmFile(name))throw new IOException(name+": expected a PRC or PDB file");
+                source=File.createTempFile("palm-sd-file-",".tmp",getCacheDir());
+                copy(uri,source,16L*1024*1024);
+                int code=Core.copyToCard(stagedImage.getAbsolutePath(),source.getAbsolutePath(),name);
+                if(code!=0)throw new IOException(name+": "+(code==8?"file already exists; rename it first":code==7?"card full or write denied":code==6?"filename not supported":code==13?"not a supported FAT card":"FAT operation failed (code "+code+")"));
+                source.delete();source=null;
+            }
+            if(mounted||!target.equals(card)||!cardMatches())throw new IOException("Card identity changed; original not modified");
+            if(!stagedImage.renameTo(target))throw new IOException("Could not replace card image");
+            finishOperation("Copied to SD card",selected.size()+" file(s) copied to /PALM/Launcher. Insert the saved card, then open Palm's card category or FileZ.");
+        }catch(Exception e){finishOperation("SD copy failed",e.getMessage()+"\nNo files from this batch committed to the original image.");}
+        finally{if(stagedImage!=null)stagedImage.delete();if(source!=null)source.delete();}
+    }
+    private void confirmReset(){
+        new AlertDialog.Builder(this).setTitle("Soft reset Palm OS?")
+            .setMessage("Restart Palm OS, not Android. Installed apps, saved databases and SD files are retained. Unsaved work in the current Palm app may be lost.")
+            .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,i)->{
+                if(busy||!booted)return;
+                busy=true;updateUi();volumeTap.reset();
+                WORKER.post(()->{
+                    if(!saveOnWorker(false)){finishOperation("Reset cancelled","Could not save the current session. Check available storage first.");return;}
+                    Core.pen(0,0,false);for(int k=1;k<=10;k++)Core.key(k,false);
+                    if(Core.softReset())message("Palm OS restarting");
+                    else message("Palm OS reset failed");
+                    runOnUiThread(()->{busy=false;updateUi();});
+                });
+            }).show();
     }
     private void importRom(Uri uri) {
         final String name=selectedName(uri);
@@ -723,7 +858,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onResume(){super.onResume();syncNetwork();Intent batteryNow=registerReceiver(null,new IntentFilter(Intent.ACTION_BATTERY_CHANGED));if(batteryNow!=null)updateBattery(batteryNow);resumed=true;screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();updateUi();immersive();startRunning();}
     @Override protected void onPause(){resumed=false;stopRunning();super.onPause();}
-    @Override protected void onDestroy(){if(receiverRegistered)unregisterReceiver(screenEvents);if(mediaReceiverRegistered)unregisterReceiver(mediaEvents);super.onDestroy();}
+    @Override protected void onDestroy(){destroyed=true;if(receiverRegistered)unregisterReceiver(screenEvents);if(mediaReceiverRegistered)unregisterReceiver(mediaEvents);super.onDestroy();}
     @Override public void onBackPressed(){showMenu();}
     @Override public boolean dispatchKeyEvent(KeyEvent e){
         int k=e.getKeyCode();

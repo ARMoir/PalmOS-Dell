@@ -37,6 +37,9 @@ public final class GuestNetworkCheck {
             pump(500);
             if(Core.install(probe)!=0) throw new AssertionError("PRC install");
             pump(600);
+            if(!Core.softReset())throw new AssertionError("Soft reset");
+            pump(9000);
+            // Launching the installed probe after reboot verifies that it survived.
             tap(35,520); // refresh the launcher
             tap(422,20); tap(302,182); // Unfiled
             tap(225,95); // Net Check, between FileZ and yCPUBench in this ROM

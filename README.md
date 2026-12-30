@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.6.0 • Installer and soft reset
+
+- **Install PRC / PDB (single or batch):** choose up to 32 databases in the Android document picker, or browse a local folder and tap **Select multiple**. Imports run sequentially. The worker waits for the guest to resume and retries only the temporary `-7` (“not currently possible”) result, up to four attempts per file. Return to Palm Home if a guest app is busy. Other errors are described rather than blindly retried; the result dialog reports each file and whether a reset is requested. The same mechanism is used by HTTPS downloads and the Net Check installer.
+- **SD card / microSD → Copy PRC / PDB to SD card:** eject the virtual card first, select files, then reinsert the saved card. Files go to `/PALM/Launcher` on the FAT image, not directly into Palm RAM. Existing files are not overwritten; a failed batch leaves the original image intact. Supports FAT12/16/32 images supported by the pinned FatFs library, up to the existing 128 MiB limit. Filenames must be portable ASCII (up to 120 characters); rename unsupported names first. Long names work.
+- **Soft reset Palm OS:** saves the current session and mounted card before restarting the guest, without restarting Android or factory-resetting Palm data. Closes guest network connections; unsaved work in the open app can be lost. If the pre-reset save fails, the reset is cancelled.
+
 ## Version 0.5.0 • Guest Wi-Fi networking
 
 1. Connect Android to Wi-Fi. In **⋮ → Wi-Fi and downloads**, choose **Enable Palm networking**. This setting starts off for each ROM and display profile. Reopen any Palm app that was already running.

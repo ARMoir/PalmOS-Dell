@@ -3,3 +3,4 @@
 #include <cstdint>
 struct ArmCpu;
 bool netLibTrap(ArmCpu* cpu, uint16_t trap);
+void netLibReset();

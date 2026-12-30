@@ -26,5 +26,7 @@ final class Core {
     static native void key(int key,boolean down);
     static native void tapKey(int key);
     static native int install(String path);
+    static native boolean softReset();
+    static native int copyToCard(String stagedImage,String source,String filename);
     static native boolean save(String path);
 }

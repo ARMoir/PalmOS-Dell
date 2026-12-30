@@ -8,8 +8,11 @@ if(NOT EXISTS "${UPSTREAM}/src/uarm/Makefile")
   message(FATAL_ERROR "Run tools/fetch-upstream.sh before building")
 endif()
 include(upstream-sources.cmake)
-add_library(palmcore SHARED bridge.cpp netlib.cpp ${UPSTREAM_SOURCES})
-target_include_directories(palmcore PRIVATE ${UPSTREAM}/src/common ${UPSTREAM}/src/common/zip ${UPSTREAM}/src/uarm ${UPSTREAM}/src/uarm/uarm)
+add_library(palmcore SHARED bridge.cpp netlib.cpp card_import.cpp
+  ${UPSTREAM}/src/vfs/fatfs/ff.c ${UPSTREAM}/src/vfs/fatfs/ffunicode.c
+  ${UPSTREAM}/src/vfs/fatfs/ffsystem.c ${UPSTREAM}/src/vfs/fatfs/fattime.c
+  ${UPSTREAM_SOURCES})
+target_include_directories(palmcore PRIVATE ${UPSTREAM}/src/vfs ${UPSTREAM}/src/common ${UPSTREAM}/src/common/zip ${UPSTREAM}/src/uarm ${UPSTREAM}/src/uarm/uarm)
 if(NOT ANDROID)
   target_compile_definitions(palmcore PRIVATE _FILE_OFFSET_BITS=64)
 endif() # KitKat lacks 64-bit stdio symbols; guest files are limited to 64 MB

@@ -24,6 +24,7 @@ public class CardCheck {
         if(!Core.snapshotCard(rescue.getAbsolutePath())||rescue.length()!=card.length())throw new AssertionError("rescue snapshot");
         if(!Core.ejectCard(card.getAbsolutePath())||Core.cardMounted())throw new AssertionError("eject");
         if(!Core.mountCard(card.getAbsolutePath(),"synthetic-card")||!Core.cardMounted())throw new AssertionError("remount");
+        if(!Core.softReset()||!Core.cardMounted())throw new AssertionError("Soft reset lost SD card");
         System.out.println("FAT16 image, mount, save/restore, rescue, eject/remount and PCM queue contract passed");
     }
 }

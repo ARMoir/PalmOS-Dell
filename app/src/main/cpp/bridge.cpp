@@ -295,6 +295,15 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_tapKey(JNIEnv*,jclass
         soc->KeyDown(static_cast<KeyId>(key));soc->KeyUp(static_cast<KeyId>(key));
     }
 }
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_softReset(JNIEnv*,jclass) {
+    if(!soc)return JNI_FALSE;
+    netLibReset();
+    soc->Reset(); // hardware reset; RAM and persistent databases are retained
+    soc->ApplyBattery();
+    audioQueueClear(audio);
+    soc->SetFramebufferDirty();
+    return JNI_TRUE;
+}
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_install(JNIEnv* env,jclass,jstring file) {
     if(!soc || !systemStateIsUiInitialized(soc->GetSystemState())) return -7;
     std::vector<uint8_t> data; if(!read(path(env,file),data,16u<<20)) return -2;

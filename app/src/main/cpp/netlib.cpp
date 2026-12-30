@@ -435,6 +435,8 @@ struct Call {
 };
 }
 
+void netLibReset() { disconnect(); lastError=lastTrap=0; }
+
 bool netLibTrap(ArmCpu* cpu,uint16_t trap) {
     Call c{cpu,paceGetAreg(7)};
     try {
