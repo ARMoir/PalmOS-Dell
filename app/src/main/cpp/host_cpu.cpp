@@ -4,6 +4,6 @@
 // execution-shadow update. No upstream files are edited.
 #include "CPU.cpp"
 
-void dellInvalidateBatteryCode(ArmCpu* cpu) {
+void hostInvalidateBatteryCode(ArmCpu* cpu) {
     icacheInvalRange(cpu->ic, 0x10019420, 6);
 }

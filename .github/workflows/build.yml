@@ -1,15 +1,26 @@
-name: Build PalmOS Dell
+name: Build and release PalmOS Android
 on:
   push:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+
+concurrency:
+  group: palmos-android-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   android:
     runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.build.outputs.version }}
+      persistent_signing: ${{ steps.signing.outputs.persistent }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -32,10 +43,63 @@ jobs:
           echo "ANDROID_PLATFORM_JAR=$PWD/platform/android-35/android.jar" >> "$GITHUB_ENV"
           echo "ANDROID_BUILD_TOOLS=$PWD/buildtools/android-15" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$PWD/android-ndk-r25c" >> "$GITHUB_ENV"
-      - name: Build, sign and verify KitKat x86 APK
-        run: bash tools/build-apk.sh
+      - name: Configure release signing
+        id: signing
+        env:
+          SIGNING_KEY_B64: ${{ secrets.PALMOS_SIGNING_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$SIGNING_KEY_B64" ]]; then
+            umask 077
+            printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$RUNNER_TEMP/palmos-signing.p12"
+            echo "PALMOS_SIGNING_KEYSTORE=$RUNNER_TEMP/palmos-signing.p12" >> "$GITHUB_ENV"
+            echo "persistent=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No persistent signing key configured. CI APKs use a temporary debug key and cannot upgrade earlier installations."
+            echo "persistent=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build universal and architecture-specific APKs
+        id: build
+        run: |
+          set -euo pipefail
+          version=$(sed -nE "s/^[[:space:]]*versionName '([0-9]+\.[0-9]+\.[0-9]+)'[[:space:]]*$/\1/p" app/build.gradle)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          PALMOS_ABIS=all bash tools/build-apk.sh
+          for abi in x86 armeabi-v7a arm64-v8a x86_64; do
+            PALMOS_ABIS="$abi" bash tools/build-apk.sh
+          done
+          cd android-build/output
+          for abi in universal x86 armeabi-v7a arm64-v8a x86_64; do
+            test -s "PalmOS-Android-$version-$abi-debug.apk"
+          done
+          sha256sum PalmOS-Android-"$version"-*-debug.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: PalmOS-Dell-x86-debug
-          path: android-build/output/PalmOS-Dell-0.3.4-x86-debug.apk
+          name: PalmOS-Android-${{ steps.build.outputs.version }}
+          path: |
+            android-build/output/PalmOS-Android-*.apk
+            android-build/output/SHA256SUMS.txt
           if-no-files-found: error
+      - name: Remove signing key from runner
+        if: always()
+        run: rm -f "$RUNNER_TEMP/palmos-signing.p12" android-build/debug.p12
+
+  release:
+    needs: android
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: PalmOS-Android-${{ needs.android.outputs.version }}
+          path: release-assets
+      - name: Publish versioned and rolling releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.android.outputs.version }}
+          PERSISTENT_SIGNING: ${{ needs.android.outputs.persistent_signing }}
+        run: bash tools/publish-release.sh release-assets

@@ -10,7 +10,7 @@
 #include "ROM.h"
 #include "md5.h"
 
-void dellInvalidateBatteryCode(ArmCpu* cpu);
+void hostInvalidateBatteryCode(ArmCpu* cpu);
 #include "pace.h"
 #include "syscall_68k.h"
 #include "patch68k.h"
@@ -54,7 +54,7 @@ bool batteryTrace(void*,uint32_t syscall,uint32_t*) {
     else ++battery.armReads;
     return true;
 }
-class DellPV final : public SocPV {
+class AndroidPV final : public SocPV {
 public:
     using SocPV::SocPV;
     void InstallHostPatches() {
@@ -80,12 +80,12 @@ public:
         if(shadow[PLUGGED_OFFSET]!=plugged || shadow[PERCENT_OFFSET]!=percent) {
             shadow[PLUGGED_OFFSET]=plugged;
             shadow[PERCENT_OFFSET]=percent;
-            dellInvalidateBatteryCode(GetCpu());
+            hostInvalidateBatteryCode(GetCpu());
             ++battery.applied;
         }
     }
 };
-DellPV* soc=nullptr;
+AndroidPV* soc=nullptr;
 AudioQueue* audio=nullptr;
 constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
@@ -140,7 +140,7 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     auto display=deviceConfigurationDisplayConfigForMode(MODE);
     W=display.width;H=display.height;
     pixels.assign(W*H,static_cast<jint>(0xff000000));
-    soc=new DellPV(RAM,rom.data(),rom.size(),MODE,-1);
+    soc=new AndroidPV(RAM,rom.data(),rom.size(),MODE,-1);
     soc->InstallHostPatches();
     audio=audioQueueCreate(8192);
     soc->SetAudioQueue(audio);

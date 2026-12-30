@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(palmosdell LANGUAGES C CXX)
+project(palmosandroid LANGUAGES C CXX)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_EXTENSIONS ON)
@@ -14,6 +14,11 @@ if(NOT ANDROID)
   target_compile_definitions(palmcore PRIVATE _FILE_OFFSET_BITS=64)
 endif() # KitKat lacks 64-bit stdio symbols; guest files are limited to 64 MB
 target_link_options(palmcore PRIVATE "-Wl,--wrap=_Z14patch68kHandlet")
+# 64-bit Android devices can use 16 KiB memory pages. Keep 32-bit legacy
+# linker settings untouched.
+if(ANDROID AND (ANDROID_ABI STREQUAL "arm64-v8a" OR ANDROID_ABI STREQUAL "x86_64"))
+  target_link_options(palmcore PRIVATE "-Wl,-z,max-page-size=16384")
+endif()
 target_compile_options(palmcore PRIVATE -O2 -Wno-multichar -Wno-unused-parameter)
 if(NOT ANDROID)
   find_package(JNI REQUIRED COMPONENTS JVM)

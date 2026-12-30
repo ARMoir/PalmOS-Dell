@@ -150,7 +150,7 @@ public final class MainActivity extends Activity {
         splash=new LinearLayout(this); splash.setOrientation(LinearLayout.VERTICAL); splash.setGravity(Gravity.CENTER);
         splash.setBackgroundColor(Color.BLACK); splash.setClickable(true);
         ImageView logo=new ImageView(this); logo.setImageResource(getApplicationInfo().icon);
-        logo.setContentDescription("PalmOS Dell medallion"); logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        logo.setContentDescription("PalmOS medallion"); logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
         splash.addView(logo,new LinearLayout.LayoutParams(dp(196),dp(196)));
         welcome=new TextView(this); welcome.setTextColor(Color.WHITE); welcome.setTextSize(16); welcome.setGravity(Gravity.CENTER); welcome.setPadding(dp(24),dp(20),dp(24),0);
         welcome.setText(rom.isFile()?"Starting PalmOS…":"Tap the menu to open a Palm ROM.");
@@ -201,7 +201,7 @@ public final class MainActivity extends Activity {
         add(labels,actions,"Palm lock-screen wallpaper",this::showWallpaperMenu);
         add(labels,actions,"Wi-Fi and downloads",this::showNetworkMenu);
         add(labels,actions,hostBattery,this::showBatteryDetails);
-        add(labels,actions,batteryOverlay?"Hide Dell battery overlay":"Show Dell battery overlay",()->{
+        add(labels,actions,batteryOverlay?"Hide Android battery overlay":"Show Android battery overlay",()->{
             batteryOverlay=!batteryOverlay;prefs.edit().putBoolean("batteryOverlay",batteryOverlay).apply();updateUi();
         });
         add(labels,actions,"Android apps",this::showAndroidApps);
@@ -217,7 +217,7 @@ public final class MainActivity extends Activity {
         preview.setContentDescription("Palm medallion on black");
         String explanation=Build.VERSION.SDK_INT>=24
             ?"Apply the Palm medallion to the Android lock screen. Your Home wallpaper and unlock security will not change."
-            :"Android 4.4 uses a shared system wallpaper. This also changes the Android Home wallpaper. Some Dell lock screens may use a separate background. Your PIN, pattern and unlock controls will not change.";
+            :"Android 4.4 uses a shared system wallpaper. This also changes the Android Home wallpaper. Some device lock screens may use a separate background. Your PIN, pattern and unlock controls will not change.";
         new AlertDialog.Builder(this).setTitle("Palm lock-screen wallpaper").setMessage(explanation)
             .setView(preview).setNegativeButton("Cancel",null).setPositiveButton("Apply",(d,i)->applyPalmWallpaper()).show();
     }
@@ -266,7 +266,7 @@ public final class MainActivity extends Activity {
             add(labels,actions,label,()->{
                 if(slot.equals(romSlot)){message("This ROM is already selected");return;}
                 new AlertDialog.Builder(this).setTitle("Switch ROM?")
-                    .setMessage("Save the current session and open "+slotLabel(slot)+"? Each ROM has its own apps, session and SD image. Reopen PalmOS Dell after it closes.")
+                    .setMessage("Save the current session and open "+slotLabel(slot)+"? Each ROM has its own apps, session and SD image. Reopen PalmOS Android after it closes.")
                     .setNegativeButton("Cancel",null).setPositiveButton("Save and switch",(d,i)->switchRom(slot)).show();
             });
         }
@@ -300,7 +300,7 @@ public final class MainActivity extends Activity {
     private void showProfileMenu() {
         String target=compact?"480 × 720 (original)":"320 × 480 (faster)";
         new AlertDialog.Builder(this).setTitle("Switch display profile?").setMessage(
-            "Switch to "+target+". Each profile has its own PalmOS session, apps and SD image. Your current session will be saved. If the other profile has no ROM, the current ROM will be copied. PalmOS Dell will close; reopen it to continue.")
+            "Switch to "+target+". Each profile has its own PalmOS session, apps and SD image. Your current session will be saved. If the other profile has no ROM, the current ROM will be copied. PalmOS Android will close; reopen it to continue.")
             .setNegativeButton("Cancel",null).setPositiveButton("Save and switch",(d,i)->switchProfile()).show();
     }
     private void switchProfile() {
@@ -402,8 +402,8 @@ public final class MainActivity extends Activity {
         int percent=level>=0&&scale>0?Math.min(100,(int)((100L*level)/scale)):-1;
         int voltage=intent.getIntExtra(BatteryManager.EXTRA_VOLTAGE,0);hostBatteryVoltage=voltage;
         boolean plugged=intent.getIntExtra(BatteryManager.EXTRA_PLUGGED,0)!=0;
-        hostBattery=percent<0?"Battery unavailable":"Dell battery: "+percent+"%"+(plugged?" (plugged in)":"");
-        if(batteryBadge!=null)batteryBadge.setText(percent<0?"Dell: --%":"Dell: "+percent+"%"+(plugged?" • AC":""));
+        hostBattery=percent<0?"Battery unavailable":"Android battery: "+percent+"%"+(plugged?" (plugged in)":"");
+        if(batteryBadge!=null)batteryBadge.setText(percent<0?"Android: --%":"Android: "+percent+"%"+(plugged?" • AC":""));
         WORKER.post(()->Core.battery(percent,voltage,plugged));
     }
     private void showBatteryDetails() {
@@ -411,7 +411,7 @@ public final class MainActivity extends Activity {
             int[] counts=Core.batteryDiagnostics();
             String detail=hostBattery+(hostBatteryVoltage>0?" ("+hostBatteryVoltage+" mV)":"")+"\n\nGuest calls since launch:\nARM battery API: "+counts[0]+"\n68K battery API: "+counts[1]
                 +"\nDriver updates: "+counts[2]+"\nHAL battery API: "+counts[3]+"\nBattery V40 API: "+counts[4]
-                +"\n\nROM battery driver: "+(counts[5]==1?"Supported (live Dell readings)":"Not verified; guest readings unchanged")+".\nThe Dell overlay always displays the Android reading.";
+                +"\n\nROM battery driver: "+(counts[5]==1?"Supported (live Android readings)":"Not verified; guest readings unchanged")+".\nThe Android overlay always displays the Android reading.";
             runOnUiThread(()->{if(!isFinishing())new AlertDialog.Builder(this).setTitle("Battery diagnostics").setMessage(detail).setPositiveButton("OK",null).show();});
         });
     }
@@ -524,9 +524,11 @@ public final class MainActivity extends Activity {
     }
     private void ejectCard() { WORKER.post(()->{if(cardMatches() && Core.ejectCard(card.getAbsolutePath())) {mounted=false; prefs.edit().putBoolean("cardInserted",false).commit(); saveOnWorker(false); message("Card ejected");} else message("Card could not be saved; not ejected");}); }
     private void pick(int request) {
-        String[] choices={"Browse Downloads / local storage","Android document picker","Browse removable microSD"};
+        boolean modern=Build.VERSION.SDK_INT>=23;
+        String[] choices=modern?new String[]{"Android document picker","Browse Downloads / local storage","Browse removable microSD"}
+                               :new String[]{"Browse Downloads / local storage","Android document picker","Browse removable microSD"};
         new AlertDialog.Builder(this).setTitle("Choose a file").setItems(choices,(d,i)->{
-            if(i==0) browse(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),request);
+            if(i==(modern?1:0)) browse(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),request);
             else if(i==2) {
                 List<File> volumes=removableDirs();
                 if(volumes.isEmpty()){message("No readable removable microSD found");return;}
@@ -619,7 +621,7 @@ public final class MainActivity extends Activity {
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performance(fastMode);
         // Keep the ROM and session for recovery even if the guest fails to start.
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Dell to change display profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-3?"Restart PalmOS Android to change display profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {

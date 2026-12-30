@@ -1,6 +1,6 @@
-# PalmOS-Dell
+# PalmOS-Android (formerly PalmOS-Dell)
 
-An experimental native Android host for **rePalm paravirtualized PalmOS 5** on the Dell Venue 7 3730 (2013, Intel Atom Z2560, 32-bit x86, Android 4.4.2). No root, bootloader unlock, system partition changes or firmware flashing required.
+An experimental native Android host for **rePalm paravirtualized PalmOS 5**. The original reference device is the Dell Venue 7 3730 (2013, Intel Atom Z2560, 32-bit x86, Android 4.4.2); version 0.4 adds build targets for ARM and 64-bit Android devices. No root, bootloader unlock, system partition changes or firmware flashing required.
 
 The project uses a pinned CloudpilotEmu OS5/uARM core in a JNI shared library, not a web browser or a mock Palm interface. The guest runs actual ARM PalmOS code under emulation; Android still owns the physical display, touch and power management. The app renders a 480×720 or 320×480 guest framebuffer, maps touch and Palm hardware keys, imports PRC/PDB files, and saves a private session. Version 0.2 adds immersive fullscreen, a small controls menu, an optional Android HOME launcher, 44.1 kHz stereo PCM audio, and a private virtual SD card. Version 0.3 adds microSD-backed image storage, host battery integration, Android Wi-Fi/download controls and lower-overhead rendering. Guest NetLib and HotSync are not implemented. Only the rePalm **paravirtualized** ROM format is supported, not arbitrary Palm device ROMs.
 
@@ -14,12 +14,46 @@ sdkmanager 'platforms;android-35' 'build-tools;35.0.0' 'ndk;25.2.9519653' 'cmake
 gradle :app:assembleDebug
 ```
 
-Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, Android 35 build-tools and platform, and NDK r25c. Set `ANDROID_PLATFORM_JAR`, `ANDROID_BUILD_TOOLS`, and `ANDROID_NDK_HOME` to the relevant absolute paths first. The GitHub Actions workflow uses this script, runs the host JNI smoke tests, signs the APK and checks its minSdk and x86 ABI. Download `PalmOS-Dell-x86-debug` from a successful [Actions run](https://github.com/ARMoir/PalmOS-Dell/actions). The debug build is intended for sideloading, not Play Store distribution.
+Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, Android 35 build-tools and platform, and NDK r25c. Set `ANDROID_PLATFORM_JAR`, `ANDROID_BUILD_TOOLS`, and `ANDROID_NDK_HOME` to the relevant absolute paths first. The GitHub Actions workflow uses this script, runs the host JNI smoke tests, signs the APK and checks its minSdk and native ABI. Download the matching APK from [Releases](https://github.com/ARMoir/PalmOS-Dell/releases) or the complete artifact from a successful [Actions run](https://github.com/ARMoir/PalmOS-Dell/actions). The debug build is intended for sideloading, not Play Store distribution.
+
+Choose an Android host architecture (not the emulated ARM guest architecture):
+
+| Host ABI | Native API | Example target | Build command |
+|---|---:|---|---|
+| x86 | 19 | Original Dell Venue 7 and other 32-bit Intel devices | `bash tools/build-apk.sh` |
+| armeabi-v7a | 19 | Older ARM tablets and phones | `PALMOS_ABIS=armeabi-v7a bash tools/build-apk.sh` |
+| arm64-v8a | 21 | Modern ARM phones and tablets | `PALMOS_ABIS=arm64-v8a bash tools/build-apk.sh` |
+| x86_64 | 21 | 64-bit Intel Android or Android emulator | `PALMOS_ABIS=x86_64 bash tools/build-apk.sh` |
+| All four | 19 (32-bit) / 21 (64-bit native core) | Universal APK | `PALMOS_ABIS=all bash tools/build-apk.sh` |
+
+The CLI checks the native ELF machine type, APK library list and 16 KiB load-segment alignment for 64-bit libraries. Each ABI uses an independent CMake build directory. Gradle builds all four ABIs. CI runs the host regression suite and builds both the universal APK and separate APKs for every ABI. The same guest ARM PV instructions are interpreted on all hosts; individual device compatibility must still be tested.
+
+To select an APK, use `adb shell getprop ro.product.cpu.abi`; on recent Android versions `adb shell getprop ro.product.cpu.abilist` lists all supported ABIs. Use the x86 build or universal build on the Dell. Locally signed builds must use the same persistent signing key as the installed copy.
+
+## GitHub Actions releases
+
+Every successful push to `main` publishes the full APK set and SHA-256 checksums to the moving [rolling release](https://github.com/ARMoir/PalmOS-Dell/releases/tag/rolling). A new `versionName` in `app/build.gradle` also creates a permanent versioned release (e.g. `v0.4.0`). Published versioned releases are not overwritten. The workflow can also be run manually on `main`. Changing the version requires incrementing `versionCode` as well.
+
+**Signing and upgrades:** all five APKs in a run share one signing certificate. For consistent upgrades between runs, set the repository's encrypted Actions secret `PALMOS_SIGNING_KEYSTORE_B64` to the base64 encoding of the existing development PKCS#12 signing key (alias `androiddebugkey`, password `android`). For example, on an authenticated local machine:
+
+```bash
+base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGNING_KEYSTORE_B64 --repo ARMoir/PalmOS-Dell
+```
+
+Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
+
+## Version 0.4.0 platform generalization
+
+- Public app name is **PalmOS Android**; no model or manufacturer is required. The physical Dell remains the reference device, with 32-bit x86, API 19, the same screen profiles and the same key handling.
+- **In-place upgrade:** the application ID `com.palmosdell.launcher`, Java activity identifier, Android preferences, ROM and session file names and card layout remain unchanged. The old internal identifier is deliberate. Install with the existing signing key, not an unrelated CI debug certificate. No ROM reimport or reset is intended.
+- New build targets: ARMv7, ARM64, x86-64 plus the original x86. 64-bit libraries target API 21 and use 16 KiB-compatible load segments; native libraries are extracted at install. The app still uses target SDK 28 for legacy compatibility.
+- Android 6+ lists the system document picker first because local Downloads browsing may be restricted. The original KitKat file-picker order and direct browsing stay the same.
+- All architectures retain the rePalm ROM-specific battery integration from v0.3.4. A build or host test does not certify actual operation on every Android device.
 
 ## Version 0.2 launcher
 
 - Press the small **⋮** control (or Android Back/Menu) to open emulator actions; the normal guest view hides Android system bars and the old button strip.
-- On the Dell, press Android Home (swipe from an edge to reveal navigation) and choose **PalmOS Dell Launcher**. Use **Always** only after confirming the new guest works. The menu includes **Android apps** and **Android settings / default Home** so you can switch back.
+- On your Android device, press Android Home (swipe from an edge to reveal navigation) and choose **PalmOS Android**. Use **Always** only after confirming the new guest works. The menu includes **Android apps** and **Android settings / default Home** so you can switch back.
 - Volume Up/Down send Palm up/down by default. The menu can restore normal Android volume behavior. The real Android power button remains system-owned: screen off/background pauses the guest and saves its session/card, screen on/foreground resumes it. A separate Palm power key is available in the controls menu.
 - Audio is enabled by default, with a mute toggle. It uses the guest stereo PCM queue and a dedicated Android AudioTrack thread.
 - Virtual SD card: create a 64 MiB partitioned FAT16 image, import a raw 512-byte-sector card image up to 128 MiB, insert/eject it, or export it via the document picker. Data stays in the app-owned image; v0.3 can optionally place it on removable microSD. Save/eject before copying the image. A power loss between checkpoints may lose unsaved changes.
@@ -49,26 +83,26 @@ Alternatively, `tools/build-apk.sh` builds without Gradle using CMake, JDK 17, A
 - The artwork is an independently drawn tribute, not official Palm artwork or an indication of endorsement. The source generator is `tools/BrandArt.java`.
 - This version changes Java and resources only; session data, native emulator and signing identity are unchanged. For a local Java/resource-only build, `PALMOS_PREBUILT_NATIVE_LIB` can select a previously compiled matching x86 core; CI still builds the native library from source. Lock-screen appearance needs verification on the physical Dell.
 
-## Version 0.3.3 battery diagnostics and ROM library
+## Version 0.3.3 battery diagnostics and ROM library (battery hooks superseded in 0.3.4)
 
 - **ROM library / open BIN:** import another compatible `.bin` or `.rom` while a guest is running. The selected file is checked before switching, stored as a new guest, and the current session/card is saved before restarting. Each guest has its own full/compact profile, private session and card image, preferences and unique removable microSD filename. The original installation retains its existing filenames and data. Return to it using the ROM library. Imported files are retained if a guest cannot boot. Keep backups; multiple sessions consume storage.
 - ROM file extension alone does not establish compatibility. The current ARM PV core still requires a rePalm paravirtualized image; recognized Tungsten E2/FrankenE2 NOR ROMs require additional matching NAND support, and classic 68K Palm ROMs require a separate emulator integration. Unsupported files are rejected without replacing the running guest.
-- **Battery:** the public ARM battery API now returns a compatibility voltage proportional to actual charge (3.70–4.20 V); read-only PACE calls that request only percentage/plug status/voltage are handled directly as well. Android's instantaneous voltage remains separate in diagnostics. The method follows the [rePalm author's discussion of Palm OS 5 battery compatibility](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm). The undocumented HAL/V40 entry points are counted, not modified, until their ABI can be established for the ROM in use. Tap the Dell battery menu entry for call counts and applied updates, and enable **Show Dell battery overlay** for an accurate, clearly labelled host indicator if the guest launcher uses an unhandled battery path.
+- **Battery:** the public ARM battery API now returns a compatibility voltage proportional to actual charge (3.70–4.20 V); read-only PACE calls that request only percentage/plug status/voltage are handled directly as well. Android's instantaneous voltage remains separate in diagnostics. The method follows the [rePalm author's discussion of Palm OS 5 battery compatibility](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm). The undocumented HAL/V40 entry points are counted, not modified, until their ABI can be established for the ROM in use. Tap the Android battery menu entry for call counts and applied updates, and enable **Show Android battery overlay** for an accurate, clearly labelled host indicator if the guest launcher uses an unhandled battery path.
 - Hardware guest icon behavior and actual alternate-ROM boot/switching still require on-device testing.
 
 ## Version 0.3.4 native battery driver
 
-- Verified September 28, 2026 rePalm PV ROM (MD5 `da381712ae4187bdb0a59f1baf470200`): replace the driver's two constant readings (88% and unplugged) in the emulator's execution shadow with the Dell's current charge percentage and plug state. Native thresholds, state and compatibility voltage calculations remain in the ROM.
-- Invalidate the decoded instructions on host battery changes. The original ROM and saved-session identity are unchanged. Other ROMs are not modified by unverified battery API intercepts; use the optional Dell overlay on those images.
+- Verified September 28, 2026 rePalm PV ROM (MD5 `da381712ae4187bdb0a59f1baf470200`): replace the driver's two constant readings (88% and unplugged) in the emulator's execution shadow with the Android host's current charge percentage and plug state. Native thresholds, state and compatibility voltage calculations remain in the ROM.
+- Invalidate the decoded instructions on host battery changes. The original ROM and saved-session identity are unchanged. Other ROMs are not modified by unverified battery API intercepts; use the optional Android overlay on those images.
 - Diagnostics distinguish recognized ROMs, driver updates and API call counts. The guest launcher may cache its battery display; leave and reopen the launcher to request a fresh reading. The physical tablet still needs verification. Optional headless verification of the real driver: after `bash tools/host-check.sh`, run `javac -cp host-build/classes -d host-build/classes tools/RealRomBatteryCheck.java` and `java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.RealRomBatteryCheck /path/to/repalm-paravirtualized-09282026.bin`. The probe operates on a disposable guest and does not save it.
 
-## Try it on the Dell
+## Install on Android (including the Dell)
 
 1. Back up any important data. Enable Developer options and USB debugging; connect the tablet.
-2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. Expected: Venue 7, `x86`, `19`.
-3. Install the APK: `adb install -r PalmOS-Dell-0.3.4-x86-debug.apk`.
+2. Verify model and ABI with `adb shell getprop ro.product.model`, `adb shell getprop ro.product.cpu.abi` and `adb shell getprop ro.build.version.sdk`. For the original Dell, expect Venue 7, `x86`, `19`; use the appropriate ABI on other models.
+3. Install the APK: `adb install -r PalmOS-Android-0.4.0-x86-debug.apk`.
 4. Obtain a compatible rePalm paravirtualized ROM you are authorized to use. No ROM is bundled. See the [rePalm project](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm) and [CloudpilotEmu documentation](https://github.com/cloudpilot-emu/cloudpilot-emu#paravirtualization) for format/project information.
-5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Dell Launcher, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
+5. Copy your ROM to Downloads (`adb push my-repalm.rom /sdcard/Download/`), open PalmOS Android, tap **⋮**, select **ROM library / open BIN**, then **Import ROM (.bin / .rom)**. The first boot may take time. Grant no root access.
 6. Use the touchscreen and controls menu; select **Install PRC / PDB** to import a Palm application/database once the guest UI is initialized. Save before leaving. The app attempts to save when backgrounded and restores its private session on restart.
 7. For diagnostic logs: `adb logcat -s AndroidRuntime libc DEBUG` and `adb shell dumpsys package com.palmosdell.launcher`.
 
@@ -76,7 +110,7 @@ The app stores guest ROMs and sessions in its sandbox. To start with another ROM
 
 ## Testing status
 
-Version 0.1 booted genuine rePalm on a physical Dell Venue 7 3730. Version 0.2 has been demonstrated by the owner on the physical Dell. The owner reported fullscreen performance and excessive volume-button navigation in v0.3. Version 0.3.1 has not yet been tested there. Host JNI smoke tests passed for invalid-ROM rejection and an original minimal ARM guest (an infinite branch with a synthetic PV header), including save and restore in a new process. A separate local build with NDK r25c and API 19 successfully compiled the x86 native library and packaged a signed debug APK; `aapt` reported API 19 and x86, and `apksigner` verified v1 signing for KitKat. The v0.3 synthetic ARM fixture verifies the battery syscall patch, RGB565 conversion and dirty-row transfer, including skipped rendering. Card image creation, mount, save/restore, eject/remount, rescue snapshot and backing-file copy are checked independently. Actual guest battery UI, removable media and host downloads still require hardware testing. The firmware and proprietary guest software are deliberately not distributed here.
+Version 0.1 booted genuine rePalm on a physical Dell Venue 7 3730. Version 0.2 has been demonstrated by the owner on the physical Dell. The owner reported fullscreen performance and excessive volume-button navigation in v0.3. Version 0.3.1 has not yet been tested there. Host JNI smoke tests passed for invalid-ROM rejection and an original minimal ARM guest (an infinite branch with a synthetic PV header), including save and restore in a new process. A separate local build with NDK r25c and API 19 successfully compiled the x86 native library and packaged a signed debug APK; `aapt` reported API 19 and x86, and `apksigner` verified v1 signing for KitKat. The current synthetic ARM fixture checks unknown battery APIs remain unmodified, RGB565 conversion and dirty-row transfer, including skipped rendering. Card image creation, mount, save/restore, eject/remount, rescue snapshot and backing-file copy are checked independently. Actual guest battery UI, removable media and host downloads still require hardware testing. The firmware and proprietary guest software are deliberately not distributed here.
 
 Local and GitHub Actions debug packages may have different signing keys; Android requires uninstalling a package before switching keys (this erases its private guest session). Keep and reuse the development signing keystore for future updates. `PALMOS_SIGNING_KEYSTORE` selects a persistent local development keystore for `tools/build-apk.sh` (default password `android`, alias `androiddebugkey`; never commit the key).
 

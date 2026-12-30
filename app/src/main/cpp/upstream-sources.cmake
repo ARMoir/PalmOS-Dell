@@ -55,7 +55,7 @@ set(UPSTREAM_SOURCES
     ${UPSTREAM}/src/uarm/MainLoop.cpp
     ${UPSTREAM}/src/uarm/uarm/patch_dispatch.cpp
     ${UPSTREAM}/src/uarm/uarm/icache.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/dell_cpu.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/host_cpu.cpp
     ${UPSTREAM}/src/uarm/uarm/pace.cpp
     ${UPSTREAM}/src/uarm/uarm/MMU.cpp
     ${UPSTREAM}/src/uarm/uarm/MPU.cpp
