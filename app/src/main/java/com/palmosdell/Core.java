@@ -23,6 +23,9 @@ final class Core {
     static native boolean ejectCard(String path);
     static native void battery(int percent,int millivolts,boolean plugged);
     static native void performance(boolean fast);
+    static native void performanceMode(int id);
+    static native long[] performanceDiagnostics();
+    static native void resetPerformanceSample();
     static native int stepInto(int[] pixels);
     static native int[] tick();
     static native int[] step(boolean render);

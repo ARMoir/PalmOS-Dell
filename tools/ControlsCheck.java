@@ -20,6 +20,11 @@ public final class ControlsCheck {
         });
     }
     private void check(){
+        if(PerformanceProfile.fromSaved(-1,false)!=PerformanceProfile.BALANCED ||
+           PerformanceProfile.fromSaved(-1,true)!=PerformanceProfile.FAST ||
+           PerformanceProfile.fromSaved(3,false)!=PerformanceProfile.TURBO ||
+           PerformanceProfile.fromSaved(4,true)!=PerformanceProfile.UNLIMITED)
+            throw new AssertionError("Performance migration");
         Controls menu=new Controls(this::root,()->closed++);
         if(menu.canGoBack()||!menu.rows.get(0).group)throw new AssertionError("Root");
         menu.rows.get(0).select.run();

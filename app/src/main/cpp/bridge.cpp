@@ -23,6 +23,7 @@ bool palmMemoryProbe(SyscallDispatch* sd,std::array<int64_t,6>& out);
 #include <string>
 #include <vector>
 #include "MainLoop.h"
+#include "performance.h"
 #include "cputil.h"
 #include "soc_pv.h"
 #include "rom_info5.h"
@@ -92,6 +93,21 @@ AndroidPV* soc=nullptr;
 AudioQueue* audio=nullptr;
 constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
+int performanceId=palmPerformance::balanced;
+palmPerformance::Sample performanceSample;
+void applyPerformance(int id) {
+    if(!loop || !palmPerformance::valid(id)) return;
+    performanceId=id;
+    const auto profile=palmPerformance::profiles[id];
+    loop->SetMaxLoad(profile.load);
+    loop->SetCyclesPerSecondLimit(profile.limit);
+    performanceSample.reset();
+}
+void cycleGuest() {
+    const uint64_t begin=timestampUsec();
+    const double emulated=loop->Cycle(begin);
+    performanceSample.add(begin,timestampUsec(),emulated,loop->GetCurrentIps());
+}
 std::vector<uint8_t> rom;
 std::vector<jint> pixels(W*H, static_cast<jint>(0xff000000));
 std::string path(JNIEnv* env,jstring value) {
@@ -202,7 +218,7 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     if(soc->SdInserted()) {
         if(!soc->SdRemount()) { result=2; if(sdCardInitialized()) soc->SdInsert(); }
     } else if(sdCardInitialized()) soc->SdInsert();
-    loop=std::make_unique<MainLoop>(soc); loop->SetMaxLoad(93); loop->SetCyclesPerSecondLimit(100000000);
+    loop=std::make_unique<MainLoop>(soc); applyPerformance(palmPerformance::balanced);
     soc->SetFramebufferDirty(); return result;
 }
 }
@@ -304,13 +320,26 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_battery(JNIEnv*,jclas
     if(soc)soc->ApplyBattery();
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_performance(JNIEnv*,jclass,jboolean fast) {
-    if(!loop) return;
-    loop->SetMaxLoad(fast?97:93);
-    loop->SetCyclesPerSecondLimit(fast?180000000:100000000);
+    applyPerformance(fast?palmPerformance::fast:palmPerformance::balanced);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_performanceMode(JNIEnv*,jclass,jint id) {
+    applyPerformance(id);
+}
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_resetPerformanceSample(JNIEnv*,jclass) {
+    performanceSample.reset();
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_performanceDiagnostics(JNIEnv* env,jclass) {
+    const auto profile=palmPerformance::profiles[performanceId];
+    const int64_t rate=loop?performanceSample.rate(timestampUsec()):-1;
+    jlong values[]={performanceId,profile.limit,profile.load,
+        loop?static_cast<jlong>(loop->GetCurrentIps()):0,rate};
+    auto result=env->NewLongArray(5);
+    if(result) env->SetLongArrayRegion(result,0,5,values);
+    return result;
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_stepInto(JNIEnv* env,jclass,jintArray out) {
     if(!soc) return -1;
-    loop->Cycle(timestampUsec());
+    cycleGuest();
     if(!out || env->GetArrayLength(out)<W*H) return -1;
     uint32_t first=0,last=0; auto* frame=soc->GetPendingFrame(first,last);
     if(!frame || first>last || last>=H) return -1;
@@ -325,7 +354,7 @@ extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_stepInto(JNIEnv* env,
 }
 extern "C" JNIEXPORT jintArray JNICALL Java_com_palmosdell_Core_step(JNIEnv* env,jclass,jboolean render) {
     if(!soc) return nullptr;
-    loop->Cycle(timestampUsec());
+    cycleGuest();
     if(!render) return nullptr;
     uint32_t first=0,last=0; auto* frame=soc->GetPendingFrame(first,last);
     if(!frame) return nullptr;
@@ -355,6 +384,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_tapKey(JNIEnv*,jclass
 static jboolean resetGuest(bool warm) {
     if(!soc)return JNI_FALSE;
     netLibReset();
+    performanceSample.reset();
     // Match upstream UARM "no extensions": jam Up before reset so the
     // boot-time key sample sees it for two seconds of guest time.
     if(warm)soc->JamKey(keyIdUp,2000);

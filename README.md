@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.9.0 • Guest performance profiles
+
+Open **Preferences → Performance** to choose Economy (50 MHz, 65% CPU load budget), Balanced (100 MHz, 93%), Fast (180 MHz, 97%), Turbo (300 MHz, 97%) or Unlimited (adaptive host limit, 97%). These limit the emulated guest clock, not the Android hardware clock. Unlimited retains the upstream adaptive scheduler and its maximum representable cycle rate; it is not a fixed speed or a guarantee of faster execution. Turbo/Unlimited may increase CPU use, heat and battery drain. Return to Balanced if responsiveness suffers.
+
+**Live performance diagnostics** updates once per second with effective guest cycles per wall-clock second, the adaptive target, the selected limit and load budget. The measurement uses actual emulated time reported by MainLoop and includes time between emulator ticks; it is not a physical CPU frequency or a benchmark of application throughput. Existing Balanced/Fast preferences migrate automatically. ROM, memory layouts and saved sessions are unchanged.
+
 ## Version 0.8.2 • NetLib with expanded guest memory
 
 The native NetLib bridge now validates pointers against the configured 32, 64 or 128 MiB guest RAM range instead of assuming 32 MiB. This addresses the networking regression reported for the 128 MiB Expanded heap ([#1](https://github.com/ARMoir/PalmOS-Dell/issues/1)). Existing ROM, heap layouts, private session files and networking opt-in preferences are unchanged. Palm network diagnostics now include successful Net.lib discoveries and rejected guest memory accesses.

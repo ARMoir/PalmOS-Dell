@@ -86,7 +86,7 @@ public final class MainActivity extends Activity {
     private File rom,state,internalCard;
     private volatile File card;
     private int[] frameBuffer;
-    private boolean fastMode;
+    private volatile PerformanceProfile performanceProfile=PerformanceProfile.BALANCED;
     private volatile String hostBattery="Battery unavailable";
     private volatile int hostBatteryVoltage;
     private boolean mediaReceiverRegistered;
@@ -151,7 +151,7 @@ public final class MainActivity extends Activity {
         audioWanted=prefs.getBoolean("audio",true); volumeNavigation=prefs.getBoolean("volumeNav",true);
         rom=profileRom(compact); state=romLibrary.state(romSlot,compact,ramMb);
         internalCard=romLibrary.card(romSlot,compact,ramMb); card=new File(prefs.getString("cardPath",internalCard.getAbsolutePath()));
-        fastMode=prefs.getBoolean("fastMode",false);
+        performanceProfile=PerformanceProfile.fromSaved(prefs.getInt("performanceMode",-1),prefs.getBoolean("fastMode",false));
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON | WindowManager.LayoutParams.FLAG_FULLSCREEN);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         screenOn=((PowerManager)getSystemService(POWER_SERVICE)).isScreenOn();
@@ -239,13 +239,50 @@ public final class MainActivity extends Activity {
             limitRefresh=!limitRefresh;
             prefs.edit().putBoolean("limitRefresh",limitRefresh).apply();
         });
-        m.setting("Performance",fastMode?"Fast · Higher CPU use":"Balanced",()->{
-            fastMode=!fastMode;
-            prefs.edit().putBoolean("fastMode",fastMode).apply();
-            final boolean fast=fastMode;
-            WORKER.post(()->Core.performance(fast));
-        });
+        m.group("Performance",performanceProfile.label,this::performanceControls);
         batteryControl(m);
+    }
+    private void performanceControls(Controls m) {
+        m.title="Performance";
+        for(PerformanceProfile p:PerformanceProfile.values()) {
+            m.setting(p.label,p.detail+(p==performanceProfile?" · Selected":""),()->{
+                performanceProfile=p;
+                // Keep the old key meaningful for downgrades.
+                prefs.edit().putInt("performanceMode",p.id).putBoolean("fastMode",p==PerformanceProfile.FAST).apply();
+                WORKER.post(()->Core.performanceMode(p.id));
+            });
+        }
+        m.action("Live performance diagnostics",this::showPerformanceDiagnostics);
+    }
+    private String mhz(long rate) {
+        return rate<0?"Measuring…":String.format(Locale.US,"%.1f MHz",rate/1000000.0);
+    }
+    private void showPerformanceDiagnostics() {
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Performance diagnostics")
+            .setMessage("Measuring…").setPositiveButton("Close",null).create();
+        final Handler ui=new Handler(getMainLooper());
+        Runnable poll=new Runnable() {
+            @Override public void run() {
+                if(destroyed||!dialog.isShowing())return;
+                WORKER.post(()->{
+                    long[] d=Core.performanceDiagnostics();
+                    final String summary=PerformanceProfile.fromSaved((int)d[0],false).label
+                        +"\nEffective emulated speed: "+(running?mhz(d[4]):"Paused")
+                        +"\nAdaptive clock target: "+(running&&d[3]>0?mhz(d[3]):"Unavailable")
+                        +"\nGuest limit: "+(d[0]==PerformanceProfile.UNLIMITED.id?"Host-limited":mhz(d[1]))
+                        +"\nCPU load budget: "+d[2]+"%"
+                        +"\n\nEffective speed is measured in guest cycles per wall-clock second. Turbo and Unlimited may increase battery use and heat.";
+                    ui.post(()->{
+                        if(destroyed||!dialog.isShowing())return;
+                        dialog.setMessage(summary);
+                        ui.postDelayed(this,1000);
+                    });
+                });
+            }
+        };
+        dialog.setOnDismissListener(d->ui.removeCallbacks(poll));
+        dialog.show();
+        ui.post(poll);
     }
     private void batteryControl(Controls m) {
         m.setting("Battery overlay",batteryOverlay?"On":"Off",()->{
@@ -935,7 +972,7 @@ public final class MainActivity extends Activity {
             Core.startExpandedProfile(rom.getAbsolutePath(),state.getAbsolutePath(),cardPath,cardId,compact,ramMb):
             Core.startMemoryProfile(rom.getAbsolutePath(),state.getAbsolutePath(),cardPath,cardId,compact,ramMb);
         booted=code>=0; mounted=booted&&Core.cardMounted();
-        if(booted)Core.performance(fastMode);
+        if(booted)Core.performanceMode(performanceProfile.id);
         // Keep the ROM and session for recovery even if the guest fails to start.
         runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Choose Palm system → Dynamic heap → Standard.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
     }
@@ -955,7 +992,7 @@ public final class MainActivity extends Activity {
             // A slow guest call may have queued another tick across pause/resume.
             // Coalesce on the worker, after any in-flight tick has returned.
             WORKER.removeCallbacks(tick);
-            if(running){Core.refresh();WORKER.post(tick);}
+            if(running){Core.resetPerformanceSample();Core.refresh();WORKER.post(tick);}
         });
         syncAudio();
     }

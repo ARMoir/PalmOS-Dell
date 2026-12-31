@@ -8,8 +8,10 @@ c++ -std=c++17 -pthread -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
   -Iapp/src/main/cpp -Iupstream/src/common -Iupstream/src/uarm -Iupstream/src/uarm/uarm \
   tools/netlib-test.cpp -o host-build/netlib-test
 host-build/netlib-test
+c++ -std=c++17 -Iapp/src/main/cpp tools/performance-test.cpp -o host-build/performance-test
+host-build/performance-test
 mkdir -p host-build/classes
-javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java app/src/main/java/com/palmosdell/RomLibrary.java tools/RomLibraryCheck.java app/src/main/java/com/palmosdell/InstallResult.java tools/CardImportCheck.java app/src/main/java/com/palmosdell/Controls.java tools/ControlsCheck.java
+javac -d host-build/classes app/src/main/java/com/palmosdell/Core.java app/src/main/java/com/palmosdell/VirtualCard.java tools/HostCheck.java tools/PvCheck.java tools/CardCheck.java app/src/main/java/com/palmosdell/CardStorage.java tools/HardwareCheck.java app/src/main/java/com/palmosdell/VolumeTap.java tools/VolumeTapCheck.java app/src/main/java/com/palmosdell/RomLibrary.java tools/RomLibraryCheck.java app/src/main/java/com/palmosdell/InstallResult.java tools/CardImportCheck.java app/src/main/java/com/palmosdell/Controls.java app/src/main/java/com/palmosdell/PerformanceProfile.java tools/ControlsCheck.java
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.HostCheck
 java -Djava.library.path=host-build -cp host-build/classes com.palmosdell.CardImportCheck
 
