@@ -676,13 +676,19 @@ public final class MainActivity extends Activity {
         for(File dir:externalDirs()) if(dir!=null && selected.equals(new File(dir,externalImageName())) && dir.isDirectory() && dir.canWrite())return true;
         return false;
     }
-    private File cardMarker(File image){return new File(image.getParentFile(),ramMb==32&&!expandedHeap?(compact?"palm-card-compact.id":"palm-card.id"):image.getName()+".id");}
+    private File cardMarker(File image){return romLibrary.marker(image,romSlot,compact,ramMb);}
     private boolean cardMatches() {
-        if(!cardAvailable()) return false;
+        if(!cardAvailable())return false;
         if(card.equals(internalCard))return true;
-        try(FileInputStream in=new FileInputStream(cardMarker(card))) {
+        File marker=cardMarker(card);
+        boolean legacy=!marker.exists()&&!romSlot.isEmpty()&&ramMb==32&&!expandedHeap;
+        File source=legacy?romLibrary.marker(card,"",compact,ramMb):marker;
+        String id=prefs.getString("cardId","");
+        try(FileInputStream in=new FileInputStream(source)) {
             byte[] bytes=new byte[64];int n=in.read(bytes);
-            return card.isFile()&&n==32&&new String(bytes,0,n,"US-ASCII").equals(prefs.getString("cardId",""));
+            if(!card.isFile()||n!=32||!new String(bytes,0,n,"US-ASCII").equals(id))return false;
+            if(legacy)writeCardMarker(card,id);
+            return true;
         }catch(IOException e){return false;}
     }
     private void writeCardMarker(File image,String id)throws IOException {
@@ -954,8 +960,14 @@ public final class MainActivity extends Activity {
                 busy=true;updateUi();volumeTap.reset();
                 message("Saving current session before reset…");
                 WORKER.post(()->{
-                    if(!saveOnWorker(false)){finishOperation("Reset cancelled","Could not save the current session. Check available storage first.");return;}
-                    Core.pen(0,0,false);for(int k=1;k<=10;k++)Core.key(k,false);
+                    Core.releaseInputs();
+                    if(!Core.save(state.getAbsolutePath())){finishOperation("Reset cancelled","Could not save Palm RAM. Check available storage first.");return;}
+                    if(mounted&&(!cardMatches()||!Core.saveCard(card.getAbsolutePath()))) {
+                        if(!Core.backupCard(internalCard.getAbsolutePath()+".recovery")){
+                            finishOperation("Reset cancelled","Palm RAM saved. Reconnect microSD or free space for a recovery image.");return;
+                        }
+                        message("SD backed up privately. Reconnect microSD and save to sync the live card.");
+                    }
                     boolean reset=warm?Core.warmReset():Core.softReset();
                     if(reset) {
                         // Re-arm exactly one execution tick even if the old
@@ -1022,13 +1034,21 @@ public final class MainActivity extends Activity {
         booted=code>=0; mounted=booted&&Core.cardMounted();
         if(booted)Core.performanceMode(performanceProfile.id);
         // Keep the ROM and session for recovery even if the guest fails to start.
-        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Choose Palm system → Dynamic heap → Standard.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0)message("Guest session or SD image could not be fully restored");if(resumed&&screenOn)startRunning();}});
+        runOnUiThread(()->{updateUi();if(code<0)welcome.setText(code==-8?"Expanded heap unavailable. Choose Palm system → Dynamic heap → Standard.":code==-3?"Restart PalmOS Android to change guest profile":(code==-2||code==-4||code==-5)?"Unsupported ROM — rePalm PV required":"Could not read ROM");else{if(code>0){
+            String warning="";
+            if((code&16)!=0)warning+="Session file inaccessible. Saving blocked to protect data. ";
+            if((code&1)!=0)warning+="Damaged or incompatible session retained. ";
+            if((code&8)!=0)warning+="Previous checkpoint restored. ";
+            if((code&4)!=0)warning+="Palm OS restarted from audio halt with RAM retained. ";
+            if((code&2)!=0)warning+="Check SD image. ";
+            message(warning);
+        }if(resumed&&screenOn)startRunning();}});
     }
     private void saveGuest(boolean notify) {if(booted)WORKER.post(()->saveOnWorker(notify));}
     private boolean saveOnWorker(boolean notify) {
         if(!booted)return true;
         boolean cardOk=!mounted||(cardMatches()&&Core.saveCard(card.getAbsolutePath()));
-        boolean ok=cardOk&&Core.save(state.getAbsolutePath());
+        boolean ok=Core.save(state.getAbsolutePath())&&cardOk;
         if(notify||!ok)message(ok?"Session and card saved":"Save failed");
         return ok;
     }
@@ -1046,7 +1066,7 @@ public final class MainActivity extends Activity {
     }
     private void stopRunning(){
         volumeTap.reset();if(!running)return;running=false;WORKER.removeCallbacks(tick);syncAudio();
-        if(booted)WORKER.post(()->{Core.pen(0,0,false);for(int i=1;i<=10;i++)Core.key(i,false);saveOnWorker(false);});
+        if(booted)WORKER.post(()->{Core.releaseInputs();saveOnWorker(false);});
     }
     private void syncAudio(){
         if(booted)WORKER.post(()->Core.audioEnabled(running&&audioWanted));

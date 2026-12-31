@@ -33,6 +33,11 @@ final class RomLibrary {
     String prefs(String slot,boolean compact,int mb){return (compact?"palm-settings-compact":"palm-settings")+(slot.isEmpty()?"":"-"+slot)+ramSuffix(mb)+heapSuffix;}
     String externalCard(String slot,boolean compact){return externalCard(slot,compact,32);}
     String externalCard(String slot,boolean compact,int mb){return "palm-card"+(slot.isEmpty()?"":"-"+slot)+(compact?"-compact":"")+ramSuffix(mb)+heapSuffix+".img";}
+    File marker(File image,String slot,boolean compact,int mb) {
+        String name=slot.isEmpty()&&mb==32&&heapSuffix.isEmpty()
+            ? (compact?"palm-card-compact.id":"palm-card.id") : image.getName()+".id";
+        return new File(image.getParentFile(),name);
+    }
     boolean exists(String slot){return valid(slot)&&(rom(slot,false).isFile()||rom(slot,true).isFile());}
     boolean availableProfile(String slot,boolean preferred){return rom(slot,preferred).isFile()?preferred:!preferred;}
     List<String> slots() {

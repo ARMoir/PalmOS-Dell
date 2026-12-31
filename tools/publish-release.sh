@@ -26,8 +26,9 @@ if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]]; t
   echo "Main has advanced; skipping release of an older commit."
   exit 0
 fi
-notes=$(mktemp)
-trap 'rm -f "$notes"' EXIT
+work=$(mktemp -d)
+notes="$work/notes"
+trap 'rm -rf "$work"' EXIT
 cat > "$notes" <<EOF
 PalmOS Android $VERSION (commit $GITHUB_SHA)
 
@@ -47,9 +48,12 @@ EOF
 # Versioned release is immutable: a previously published version is never
 # overwritten by a later commit or a different signing certificate.
 if gh release view "$tag" --json tagName >/dev/null 2>&1; then
-  echo "$tag already published; leaving it unchanged."
+  if [[ "$(git ls-remote origin "refs/tags/$tag" | cut -f1)" != "$GITHUB_SHA" ]]; then
+    echo "$tag already exists on another commit. Retaining all releases."
+    exit 0
+  fi
 else
-  gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "PalmOS Android $tag" --notes-file "$notes" --latest
+  gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "PalmOS Android $tag" --notes-file "$notes" --latest=false
 fi
 
 # Verify the complete published release before deleting any older releases.
@@ -65,6 +69,16 @@ for file in "${files[@]}"; do
     exit 1
   fi
 done
+mkdir "$work/remote"
+gh release download "$tag" --dir "$work/remote"
+for file in "${files[@]}"; do
+  cmp "$file" "$work/remote/$(basename "$file")" || {
+    echo "::error::Published asset mismatch. Older releases retained."
+    exit 1
+  }
+done
+[[ "$(git ls-remote origin refs/heads/main | cut -f1)" == "$GITHUB_SHA" ]] || exit 0
+[[ "$(git ls-remote origin "refs/tags/$tag" | cut -f1)" == "$GITHUB_SHA" ]] || exit 1
 gh release edit "$tag" --latest --prerelease=false
 
 # A newer main commit may have arrived while the assets were uploading.

@@ -10,3 +10,8 @@ local.properties
 *.pdb
 *.session
 /android-build/
+*.p12
+*.jks
+*.keystore
+*.session.*
+*.img.recovery

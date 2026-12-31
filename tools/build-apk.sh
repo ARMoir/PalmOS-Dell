@@ -78,14 +78,19 @@ with ZipFile('android-build/unsigned.apk','a') as z:
         z.write(p/f,f,compress_type=ZIP_STORED if f.endswith('.so') else ZIP_DEFLATED)
 PY
 "$bt/zipalign" -f -p 4 "$build/unsigned.apk" "$build/aligned.apk"
-keystore="${PALMOS_SIGNING_KEYSTORE:-$build/debug.p12}"
-if [ ! -f "$keystore" ]; then
-  if [[ -n "${PALMOS_SIGNING_KEYSTORE:-}" ]]; then echo "Specified signing key does not exist" >&2; exit 2; fi
-  keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey -dname 'CN=PalmOS Android development build' -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12
+if [[ "${PALMOS_UNSIGNED:-false}" == true ]]; then
+  apk="$build/output/PalmOS-Android-$version-$label-unsigned.apk"
+  cp "$build/aligned.apk" "$apk"
+else
+  keystore="${PALMOS_SIGNING_KEYSTORE:-$build/debug.p12}"
+  if [ ! -f "$keystore" ]; then
+    if [[ -n "${PALMOS_SIGNING_KEYSTORE:-}" ]]; then echo "Specified signing key does not exist" >&2; exit 2; fi
+    keytool -genkeypair -keystore "$keystore" -storepass android -keypass android -alias androiddebugkey -dname 'CN=PalmOS Android development build' -keyalg RSA -keysize 2048 -validity 10000 -storetype PKCS12
+  fi
+  apk="$build/output/PalmOS-Android-$version-$label-debug.apk"
+  "$bt/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --min-sdk-version "$min_sdk" --out "$apk" "$build/aligned.apk"
+  "$bt/apksigner" verify --min-sdk-version "$min_sdk" --verbose "$apk"
 fi
-apk="$build/output/PalmOS-Android-$version-$label-debug.apk"
-"$bt/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android --min-sdk-version "$min_sdk" --out "$apk" "$build/aligned.apk"
-"$bt/apksigner" verify --min-sdk-version "$min_sdk" --verbose "$apk"
 "$bt/aapt" dump badging "$apk" | tee "$build/badging.txt"
 grep -F "sdkVersion:'$min_sdk'" "$build/badging.txt"
 python3 tools/check-native.py "$apk" "${abis[@]}"

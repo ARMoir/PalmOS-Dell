@@ -19,6 +19,8 @@ final class Core {
     static native int takeAudio(short[] samples);
     static native boolean mountCard(String path,String id);
     static native boolean cardMounted();
+    static native void releaseInputs();
+    static native boolean backupCard(String path);
     static native boolean snapshotCard(String path);
     static native boolean saveCard(String path);
     static native boolean ejectCard(String path);

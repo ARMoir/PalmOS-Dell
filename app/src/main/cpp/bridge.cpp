@@ -5,6 +5,9 @@
 #include <atomic>
 #include "syscall_dispatch.h"
 #include <cstdio>
+#include <cerrno>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <cstring>
 #include <cstdlib>
 #include "sdcard.h"
@@ -63,6 +66,17 @@ bool batteryTrace(void*,uint32_t syscall,uint32_t*) {
 class AndroidPV final : public SocPV {
 public:
     using SocPV::SocPV;
+    // The PV registers are serialized but pending input events are not.
+    void ReleaseInputs() {
+        penEventQueue->Clear();
+        keyEventQueue->Clear();
+        penDown=false;
+        eventQueueTicksAtPenDown=0;
+        jammedKey=keyInvalid;
+        releaseJammedKeyAt=0;
+        OnTouch(-1,-1);
+        for(int i=1;i<=10;++i) OnEngageKey(static_cast<KeyId>(i),false);
+    }
     void InstallHostPatches(bool verifiedRom) {
         auto* original=static_cast<uint8_t*>(romGetData(rom));
         auto* shadow=static_cast<uint8_t*>(romGetPeepholeBuffer(rom));
@@ -100,7 +114,7 @@ bool inVerifiedAudioHalt() {
     if(!soc || !battery.supported) return false;
     auto* cpu=soc->GetCpu();
     return !cpuIsModePace(cpu) &&
-        (cpuGetRegExternal(cpu,15)&~1u)==verifiedAudioHaltPc &&
+        (cpuGetRegisters(cpu)[15]&~1u)==verifiedAudioHaltPc &&
         (cpuGetRegExternal(cpu,ARM_REG_NUM_CPSR)&ARM_SR_T);
 }
 constexpr size_t MAX_CARD=128u<<20;
@@ -201,6 +215,88 @@ bool configureHeap(uint32_t ramBytes,bool expand) {
     return true;
 }
 
+// A frozen checkpoint can restore RAM, but must never displace the last
+// healthy backup. The next healthy save replaces it without rotating it.
+bool rotateSession=false;
+bool sessionBlocked=false;
+bool restoreFile(const std::string& file) {
+    std::vector<uint8_t> saved;
+    if(!read(file,saved,MAX_SESSION) || !SessionFile5::IsSessionFile(saved.size(),saved.data()))return false;
+    SessionFile5 s;
+    if(!s.Deserialize(saved.size(),saved.data()) ||
+       s.GetDeviceType()!=static_cast<int>(DeviceType5::deviceTypePV) ||
+       s.GetDisplayMode()!=static_cast<int>(MODE) || s.GetRamSize()!=RAM ||
+       s.GetNorSize()!=rom.size() || memcmp(s.GetNor(),rom.data(),rom.size()) ||
+       s.GetMemorySize()!=soc->GetMemoryData().size || !s.GetSavestateSize())return false;
+    memcpy(soc->GetMemoryData().data,s.GetMemory(),s.GetMemorySize());
+    if(!soc->Load(s.GetSavestateSize(),const_cast<void*>(s.GetSavestate()))) {
+        soc->Reset();
+        return false;
+    }
+    soc->ReleaseInputs();
+    return true;
+}
+int restoreSession(const std::string& state) {
+    int warnings=0;
+    for(int backup=0;backup<2;++backup) {
+        const auto file=backup?state+".previous":state;
+        struct stat st{};
+        if(stat(file.c_str(),&st)!=0) {
+            if(errno==ENOENT)continue;
+            sessionBlocked=true;
+            warnings|=16;
+            continue;
+        }
+        if(!S_ISREG(st.st_mode)) {
+            sessionBlocked=true;
+            warnings|=16;
+            continue;
+        }
+        if(restoreFile(file)) {
+            // regs[15] is the next PC in the savestate. curInstrPC can be
+            // stale until the first instruction executes after load.
+            if(inVerifiedAudioHalt()) {
+                soc->Reset(); // retain restored RAM, discard halted CPU state
+                warnings|=4;
+            } else rotateSession=!backup;
+            return warnings|(backup?8:0);
+        }
+        warnings|=1;
+        // Keep even a truncated or incompatible image for manual recovery.
+        std::string failed=file+".failed-XXXXXX";
+        int fd=mkstemp(failed.data());
+        if(fd>=0)close(fd);
+        if(fd<0 || std::rename(file.c_str(),failed.c_str())!=0) {
+            if(fd>=0)std::remove(failed.c_str());
+            sessionBlocked=true;
+            warnings|=16;
+        }
+    }
+    return warnings;
+}
+bool checkpoint(const std::string& file,const void* data,size_t size) {
+    if(sessionBlocked || file.empty() || size>MAX_SESSION)return false;
+    const auto next=file+".next",prev=file+".previous";
+    if(!writeAtomic(next,data,size))return false;
+    // Keep the active filename valid throughout the rotation on private storage.
+    if(rotateSession) {
+        const auto tmp=prev+".tmp";
+        std::remove(tmp.c_str());
+        if(link(file.c_str(),tmp.c_str())!=0 || std::rename(tmp.c_str(),prev.c_str())!=0) {
+            std::remove(tmp.c_str());
+            std::remove(next.c_str());
+            return false;
+        }
+        std::remove(tmp.c_str()); // rename between two links to the same inode
+    }
+    if(std::rename(next.c_str(),file.c_str())!=0) {
+        std::remove(next.c_str());
+        return false;
+    }
+    rotateSession=!romAudioHalt.load() && !inVerifiedAudioHalt();
+    return true;
+}
+
 int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& cardFile,const std::string& cardId,DisplayMode mode=DisplayMode::mode_480x720,int ramMb=32,bool expand=false) {
     if(ramMb!=32 && ramMb!=64 && ramMb!=128)return -6;
     const uint32_t requestedRam=static_cast<uint32_t>(ramMb)<<20;
@@ -224,19 +320,12 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     soc->SetPcmOutputEnabled(true); // Keep the guest PCM clock stable even while host playback is muted.
     int result=0;
     if(!cardFile.empty() && !loadCard(cardFile,cardId)) result=2;
-    std::vector<uint8_t> saved;
-    if(read(path(env,statePath),saved,MAX_SESSION)) {
-        SessionFile5 s;
-        if(SessionFile5::IsSessionFile(saved.size(),saved.data()) && s.Deserialize(saved.size(),saved.data()) && s.GetDeviceType()==static_cast<int>(DeviceType5::deviceTypePV) &&
-           s.GetDisplayMode()==static_cast<int>(MODE) && s.GetRamSize()==RAM && s.GetNorSize()==rom.size() &&
-           !memcmp(s.GetNor(),rom.data(),rom.size()) && s.GetMemorySize()==soc->GetMemoryData().size) {
-            memcpy(soc->GetMemoryData().data,s.GetMemory(),s.GetMemorySize());
-            if(!soc->Load(s.GetSavestateSize(),const_cast<void*>(s.GetSavestate()))) { soc->Reset(); result=1; }
-        } else result=1;
-    }
+    const auto state=path(env,statePath);
+    const int restore=restoreSession(state);
+    result|=restore;
     soc->ApplyBattery();
     if(soc->SdInserted()) {
-        if(!soc->SdRemount()) { result=2; if(sdCardInitialized()) soc->SdInsert(); }
+        if(!soc->SdRemount()) { result|=2; if(sdCardInitialized()) soc->SdInsert(); }
     } else if(sdCardInitialized()) soc->SdInsert();
     loop=std::make_unique<MainLoop>(soc); applyPerformance(palmPerformance::balanced);
     soc->SetFramebufferDirty(); return result;
@@ -346,6 +435,14 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_mountCard(JNIEnv*
     soc->SdInsert(); return JNI_TRUE;
 }
 extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_cardMounted(JNIEnv*,jclass) { return soc && soc->SdInserted(); }
+extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_releaseInputs(JNIEnv*,jclass) {
+    if(soc)soc->ReleaseInputs();
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_backupCard(JNIEnv* env,jclass,jstring file) {
+    if(!sdCardInitialized())return JNI_FALSE;
+    auto data=sdCardData();
+    return writeAtomic(path(env,file),data.data,data.size); // keep dirty for later sync
+}
 extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_snapshotCard(JNIEnv* env,jclass,jstring file) {
     if(!sdCardInitialized()) return JNI_FALSE;
     auto data=sdCardData(); if(!writeAtomic(path(env,file),data.data,data.size)) return JNI_FALSE;
@@ -430,6 +527,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_tapKey(JNIEnv*,jclass
 }
 static jboolean resetGuest(bool warm) {
     if(!soc)return JNI_FALSE;
+    soc->ReleaseInputs();
     netLibReset();
     performanceSample.reset();
     // Match upstream UARM "no extensions": jam Up before reset so the
@@ -463,7 +561,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_palmosdell_Core_save(JNIEnv* env,
     session.SetDeviceType(static_cast<int>(DeviceType5::deviceTypePV)).SetDisplayMode(static_cast<int>(MODE)).SetRamSize(RAM)
         .SetNor(rom.size(),rom.data()).SetMemory(mem.size,mem.data).SetSavestate(state.size,state.data);
     if(!session.Serialize()) return JNI_FALSE;
-    return writeAtomic(path(env,file),session.GetSerializedSession(),session.GetSerializedSessionSize());
+    return checkpoint(path(env,file),session.GetSerializedSession(),session.GetSerializedSessionSize());
 }
 #ifndef __ANDROID__
 bool testHeapAllocation(SyscallDispatch*,uint32_t,uint32_t);

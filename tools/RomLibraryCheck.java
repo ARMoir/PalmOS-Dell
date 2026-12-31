@@ -26,6 +26,7 @@ public class RomLibraryCheck {
                     for(String path:new String[]{profile.state(romSlot,compact,mb).getPath(),
                             profile.card(romSlot,compact,mb).getPath(),
                             profile.externalCard(romSlot,compact,mb),
+                            profile.marker(new File(root,profile.externalCard(romSlot,compact,mb)),romSlot,compact,mb).getPath(),
                             profile.prefs(romSlot,compact,mb)})
                         if(!uniquePaths.add(path))throw new AssertionError("RAM profile collision: "+path);
                 }

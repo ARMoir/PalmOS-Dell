@@ -38,6 +38,8 @@ public class HardwareCheck {
         Core.battery(57,3900,true);
         if(Core.startProfile(rom.toString(),session.toString(),"","",compact)!=0)throw new AssertionError("start");
         if(Core.startProfile(rom.toString(),session.toString(),"","",!compact)!=-3)throw new AssertionError("live resolution change accepted");
+        if(restored&&((readWord(0x30000500)&2)!=0||readWord(0x30000300)!=-1))
+            throw new AssertionError("restored held key or pen");
         Core.performance(true);
         int[] pixels=new int[width*height]; boolean frame=false;
         for(int i=0;i<12;i++){
@@ -67,6 +69,9 @@ public class HardwareCheck {
             wasDown=down;
         }
         if(transitions!=2||wasDown)throw new AssertionError("tap did not produce exactly one press and release, transitions="+transitions);
+        Core.pen(120,123,true);Core.key(5,true);
+        for(int i=0;i<16;i++){Thread.sleep(10);Core.stepInto(null);}
+        if((readWord(0x30000500)&2)==0||readWord(0x30000300)==-1)throw new AssertionError("held input fixture");
         if(!Core.save(session.toString()))throw new AssertionError("profile session save failed");
         File old=dir.resolve("card.img").toFile(), moved=dir.resolve("moved.img").toFile();
         CardStorage.copyImage(old,moved);

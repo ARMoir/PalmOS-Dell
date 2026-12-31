@@ -27,26 +27,6 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-      - name: Configure and verify original development signing key
-        id: signing
-        env:
-          SIGNING_KEY_B64: ${{ secrets.PALMOS_SIGNING_KEYSTORE_B64 }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$SIGNING_KEY_B64" ]]; then
-            echo "::error::PALMOS_SIGNING_KEYSTORE_B64 is required. Refusing to create a differently signed APK."
-            exit 1
-          fi
-          umask 077
-          keystore="$RUNNER_TEMP/palmos-signing.p12"
-          printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$keystore"
-          actual=$(keytool -exportcert -keystore "$keystore" -storetype PKCS12 -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
-          if [[ "$actual" != "$PALMOS_SIGNING_CERT_SHA256" ]]; then
-            echo "::error::Signing certificate does not match the original PalmOS development certificate."
-            exit 1
-          fi
-          echo "PALMOS_SIGNING_KEYSTORE=$keystore" >> "$GITHUB_ENV"
-          echo "persistent=true" >> "$GITHUB_OUTPUT"
       - name: Fetch pinned CloudpilotEmu engine
         run: bash tools/fetch-upstream.sh
       - name: Test native bridge on host
@@ -65,6 +45,27 @@ jobs:
           echo "ANDROID_PLATFORM_JAR=$PWD/platform/android-35/android.jar" >> "$GITHUB_ENV"
           echo "ANDROID_BUILD_TOOLS=$PWD/buildtools/android-15" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$PWD/android-ndk-r25c" >> "$GITHUB_ENV"
+      - name: Configure and verify original development signing key
+        id: signing
+        env:
+          SIGNING_KEY_B64: ${{ secrets.PALMOS_SIGNING_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEY_B64" ]]; then
+            echo "::warning::No signing secret. Building unsigned Dell x86 artifact for offline signing only."
+            echo "persistent=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          keystore="$RUNNER_TEMP/palmos-signing.p12"
+          printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$keystore"
+          actual=$(keytool -exportcert -keystore "$keystore" -storetype PKCS12 -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          if [[ "$actual" != "$PALMOS_SIGNING_CERT_SHA256" ]]; then
+            echo "::error::Signing certificate does not match the original PalmOS development certificate."
+            exit 1
+          fi
+          echo "PALMOS_SIGNING_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "persistent=true" >> "$GITHUB_OUTPUT"
       - name: Build universal and architecture-specific APKs
         id: build
         run: |
@@ -72,6 +73,12 @@ jobs:
           version=$(sed -nE "s/^[[:space:]]*versionName '([0-9]+\.[0-9]+\.[0-9]+)'[[:space:]]*$/\1/p" app/build.gradle)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          if [[ "${{ steps.signing.outputs.persistent }}" != true ]]; then
+            PALMOS_ABIS=x86 PALMOS_UNSIGNED=true bash tools/build-apk.sh
+            cd android-build/output
+            sha256sum PalmOS-Android-"$version"-x86-unsigned.apk > SHA256SUMS.txt
+            exit 0
+          fi
           PALMOS_ABIS=all bash tools/build-apk.sh
           for abi in x86 armeabi-v7a arm64-v8a x86_64; do
             PALMOS_ABIS="$abi" bash tools/build-apk.sh
@@ -100,7 +107,7 @@ jobs:
 
   release:
     needs: android
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && needs.android.outputs.persistent_signing == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
