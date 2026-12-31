@@ -32,7 +32,7 @@ To select an APK, use `adb shell getprop ro.product.cpu.abi`; on recent Android 
 
 ## GitHub Actions releases
 
-Every successful push to `main` publishes the full APK set and SHA-256 checksums to the moving [rolling release](https://github.com/ARMoir/PalmOS-Dell/releases/tag/rolling). A new `versionName` in `app/build.gradle` also creates a permanent versioned release (e.g. `v0.4.0`). Published versioned releases are not overwritten. The workflow can also be run manually on `main`. Changing the version requires incrementing `versionCode` as well.
+Successful builds on `main` publish the full APK set and SHA-256 checksums to the [latest release](https://github.com/ARMoir/PalmOS-Dell/releases/latest). After a versioned release (e.g. `v0.9.1`) is published and all six assets are verified, the workflow deletes every older published release, including the legacy rolling release. Git tags and unpublished drafts are retained. Published versions are not overwritten; increment `versionName` and `versionCode` in `app/build.gradle` to publish a new build. The workflow can also be run manually on `main`.
 
 **Signing and upgrades:** all five APKs in a run share one signing certificate. For consistent upgrades between runs, set the repository's encrypted Actions secret `PALMOS_SIGNING_KEYSTORE_B64` to the base64 encoding of the existing development PKCS#12 signing key (alias `androiddebugkey`, password `android`). For example, on an authenticated local machine:
 

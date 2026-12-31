@@ -97,7 +97,7 @@ jobs:
         with:
           name: PalmOS-Android-${{ needs.android.outputs.version }}
           path: release-assets
-      - name: Publish versioned and rolling releases
+      - name: Publish latest release and remove older releases
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.android.outputs.version }}

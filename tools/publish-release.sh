@@ -55,20 +55,30 @@ else
   gh release create "$tag" "${files[@]}" --target "$GITHUB_SHA" --title "PalmOS Android $tag" --notes-file "$notes" --latest
 fi
 
-# Only the explicitly rolling tag moves. Publish the complete new asset set
-# before pruning version-specific APKs left by older rolling builds.
-if gh release view rolling --json tagName >/dev/null 2>&1; then
-  gh release upload rolling "${files[@]}" --clobber
-  git push --force origin "$GITHUB_SHA:refs/tags/rolling"
-  gh release edit rolling --title "PalmOS Android rolling ($tag)" --notes-file "$notes" --prerelease --latest=false
-  while IFS= read -r old; do
-    case "$old" in
-      PalmOS-Android-*-debug.apk)
-        if [[ ! -f "$dir/$old" ]]; then gh release delete-asset rolling "$old" --yes; fi ;;
-    esac
-  done < <(gh release view rolling --json assets --jq '.assets[].name')
-else
-  # A previous interrupted run may have created the tag but not the release.
-  git push --force origin "$GITHUB_SHA:refs/tags/rolling"
-  gh release create rolling "${files[@]}" --verify-tag --title "PalmOS Android rolling ($tag)" --notes-file "$notes" --prerelease --latest=false
+# Verify the complete published release before deleting any older releases.
+# A failed upload, a draft, or an incomplete release must never trigger pruning.
+if [[ "$(gh release view "$tag" --json isDraft --jq '.isDraft')" != false ]]; then
+  echo "::error::Current release is not published; older releases retained."
+  exit 1
 fi
+published=$(gh release view "$tag" --json assets --jq '.assets[] | select(.size > 0) | .name')
+for file in "${files[@]}"; do
+  if ! grep -Fxq -- "$(basename "$file")" <<< "$published"; then
+    echo "::error::Current release is missing $(basename "$file"); older releases retained."
+    exit 1
+  fi
+done
+gh release edit "$tag" --latest --prerelease=false
+
+# A newer main commit may have arrived while the assets were uploading.
+if [[ "$(git ls-remote origin refs/heads/main | cut -f1)" != "$GITHUB_SHA" ]]; then
+  echo "Main has advanced; skipping release cleanup."
+  exit 0
+fi
+
+# Snapshot all pages before deleting anything. Keep drafts and git tags.
+old_tags=$(gh api --paginate 'repos/{owner}/{repo}/releases' --jq '.[] | select(.draft == false) | .tag_name')
+while IFS= read -r old; do
+  [[ -n "$old" && "$old" != "$tag" ]] || continue
+  gh release delete "$old" --yes
+done <<< "$old_tags"
