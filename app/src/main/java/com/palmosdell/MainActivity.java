@@ -489,6 +489,8 @@ public final class MainActivity extends Activity {
                         +"\nLast observed EvtGetEvent: "+guestAge(d[7])
                         +"\nGuest UI initialized: "+(d[8]==1?"Yes":"No")
                         +"\nReset requests returned: "+d[9]+"\nLast reset: "+guestAge(d[10])
+                        +"\nARM LR: "+guestHex(d[11])+"\nARM SP: "+guestHex(d[12])
+                        +(d[13]==1?"\nROM audio halt detected. Playback muted. Try Soft reset.":"")
                         +"\n\nValues update once per second. A stationary counter or a dialog waiting for the worker can help distinguish a scheduler stall from a guest OS lockup.";
                     ui.post(()->{
                         if(destroyed||!dialog.isShowing())return;

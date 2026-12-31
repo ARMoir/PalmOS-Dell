@@ -33,6 +33,14 @@ public class PvCheck {
    Core.resetPerformanceSample();
    if(Core.performanceDiagnostics()[4]!=-1)throw new AssertionError("Sample reset");
    Core.performance(false);
+   short[] pcm=new short[2048];
+   Core.audioEnabled(false);
+   for(int i=0;i<8;i++){Thread.sleep(17);Core.stepInto(null);}
+   if(Core.takeAudio(pcm)!=0)throw new AssertionError("Muted audio leaked");
+   Core.audioEnabled(true);
+   for(int i=0;i<8;i++){Thread.sleep(17);Core.stepInto(null);}
+   if(Core.takeAudio(pcm)<=0)throw new AssertionError("Audio did not resume");
+   Core.audioEnabled(false);
    for(int i=0;i<4;i++) { Thread.sleep(17); Core.tick(); }
    long[] before=Core.guestDiagnostics();
    if(before[0]<=0||before[1]<0||before[3]<0)throw new AssertionError("Guest execution diagnostics");

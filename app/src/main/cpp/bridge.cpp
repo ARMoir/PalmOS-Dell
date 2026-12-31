@@ -2,6 +2,7 @@
 #include <jni.h>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include "syscall_dispatch.h"
 #include <cstdio>
 #include <cstring>
@@ -91,6 +92,17 @@ public:
 };
 AndroidPV* soc=nullptr;
 AudioQueue* audio=nullptr;
+// Android playback is separate from the guest's PCM hardware clock.
+// Changing the latter on each Android pause/mute can upset a live DMA stream.
+std::atomic<bool> hostAudioEnabled{false}, romAudioHalt{false};
+constexpr uint32_t verifiedAudioHaltPc=0x10004e58u;
+bool inVerifiedAudioHalt() {
+    if(!soc || !battery.supported) return false;
+    auto* cpu=soc->GetCpu();
+    return !cpuIsModePace(cpu) &&
+        (cpuGetRegExternal(cpu,15)&~1u)==verifiedAudioHaltPc &&
+        (cpuGetRegExternal(cpu,ARM_REG_NUM_CPSR)&ARM_SR_T);
+}
 constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
 int performanceId=palmPerformance::balanced;
@@ -111,6 +123,10 @@ void cycleGuest() {
     lastTickUsec=timestampUsec();
     ++completedTicks;
     performanceSample.add(begin,lastTickUsec,emulated,loop->GetCurrentIps());
+    // This verified ROM branches to itself in its audio routine. Stop
+    // replaying the abandoned buffer; preserve the guest for diagnostics.
+    if(inVerifiedAudioHalt()) romAudioHalt.store(true);
+    if(!hostAudioEnabled.load() || romAudioHalt.load()) audioQueueClear(audio);
 }
 std::vector<uint8_t> rom;
 std::vector<jint> pixels(W*H, static_cast<jint>(0xff000000));
@@ -205,7 +221,7 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
     soc->InstallHostPatches(verifiedRom);
     audio=audioQueueCreate(8192);
     soc->SetAudioQueue(audio);
-    soc->SetPcmOutputEnabled(false);
+    soc->SetPcmOutputEnabled(true); // Keep the guest PCM clock stable even while host playback is muted.
     int result=0;
     if(!cardFile.empty() && !loadCard(cardFile,cardId)) result=2;
     std::vector<uint8_t> saved;
@@ -301,18 +317,24 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_guestDiagnostic
         pace?static_cast<jlong>(paceGetPC()):-1,
         lastObservedTrap?static_cast<jlong>(lastObservedTrap):-1,age(lastEventUsec),
         soc&&systemStateIsUiInitialized(soc->GetSystemState())?1:0,
-        static_cast<jlong>(resetCount),age(lastResetUsec)};
-    auto out=env->NewLongArray(11);
-    if(out)env->SetLongArrayRegion(out,0,11,values);
+        static_cast<jlong>(resetCount),age(lastResetUsec),
+        cpu?static_cast<jlong>(cpuGetRegExternal(cpu,14)):-1,
+        cpu?static_cast<jlong>(cpuGetRegExternal(cpu,13)):-1,
+        romAudioHalt.load()?1:0};
+    auto out=env->NewLongArray(14);
+    if(out)env->SetLongArrayRegion(out,0,14,values);
     return out;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_refresh(JNIEnv*,jclass) { if(soc) soc->SetFramebufferDirty(); }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_audioEnabled(JNIEnv*,jclass,jboolean enabled) {
     if(!soc) return;
-    soc->SetPcmOutputEnabled(enabled); if(!enabled) audioQueueClear(audio);
+    if(hostAudioEnabled.load()!=static_cast<bool>(enabled)) {
+        audioQueueClear(audio);
+        hostAudioEnabled.store(enabled);
+    }
 }
 extern "C" JNIEXPORT jint JNICALL Java_com_palmosdell_Core_takeAudio(JNIEnv* env,jclass,jshortArray out) {
-    if(!audio || !out) return 0;
+    if(!audio || !out || !hostAudioEnabled.load() || romAudioHalt.load()) return 0;
     uint32_t samples[1024]; jshort stereo[2048];
     size_t count=audioQueuePopChunk(audio,samples,std::min<size_t>(1024,env->GetArrayLength(out)/2));
     for(size_t i=0;i<count;i++) { stereo[i*2]=static_cast<jshort>(samples[i]&0xffff); stereo[i*2+1]=static_cast<jshort>(samples[i]>>16); }
@@ -414,6 +436,7 @@ static jboolean resetGuest(bool warm) {
     // boot-time key sample sees it for two seconds of guest time.
     if(warm)soc->JamKey(keyIdUp,2000);
     soc->Reset(); // hardware reset; RAM and persistent databases are retained
+    romAudioHalt.store(false);
     // Reanchor the host scheduler after a reset, keeping the selected mode.
     // The power-on state restores the guest scheduler independently.
     loop=std::make_unique<MainLoop>(soc);

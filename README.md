@@ -184,3 +184,7 @@ Locally built debug packages can have different signing keys; GitHub Actions rel
 
 - [Dmitry Grinberg's rePalm](https://dmitry.gr/?r=05.Projects&proj=27.%20rePalm)
 - [CloudpilotEmu](https://github.com/cloudpilot-emu/cloudpilot-emu), pinned to `cfb42062b61ce769b85d0ea459e4aaa5dfcd8036` by `tools/fetch-upstream.sh`. This repository contains the Android bridge and build instructions; the fetch script retrieves the corresponding upstream core source. The upstream license is GPL-3.0-or-later. Project code is distributed under GPL-3.0-or-later; no rights in a proprietary PalmOS ROM are granted.
+
+## Guest audio timing and ROM halt diagnostics (0.9.2)
+
+Android audio muting and playback lifecycle no longer switch the guest PCM clock between sample rates. The virtual PCM device runs at a consistent rate while muted samples are discarded. For the verified September 2026 PV ROM, the guest execution diagnostics also recognize the self-branch at ARM PC 0x10004E58 (Thumb PC 0x10004E59), mute abandoned audio, and show LR and SP for follow-up debugging. This is a targeted stability change; the underlying device-specific ROM halt has not yet been reproduced on the host. Soft reset remains user-controlled.
