@@ -4,6 +4,10 @@ set -euo pipefail
 : "${VERSION:?Version required}"
 : "${GITHUB_SHA:?Commit SHA required}"
 : "${GH_TOKEN:?GitHub token required}"
+if [[ "${PERSISTENT_SIGNING:-false}" != true ]]; then
+  echo "::error::A verified persistent signing key is required to publish releases."
+  exit 1
+fi
 dir="${1:?Release assets directory required}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
@@ -35,17 +39,10 @@ PalmOS Android $VERSION (commit $GITHUB_SHA)
 
 The application ID and private PalmOS data layout remain unchanged. No PalmOS ROM is bundled. These are development builds; hardware testing on every ABI is not implied.
 EOF
-if [[ "${PERSISTENT_SIGNING:-false}" != true ]]; then
-  cat >> "$notes" <<'EOF'
+cat >> "$notes" <<'EOF'
 
-**Signing warning:** this run uses a temporary CI debug certificate. These APKs are for fresh installations only and cannot update an APK signed with a different key. Do not uninstall an existing PalmOS installation to change keys; that deletes private guest data. For rolling in-place updates, configure the repository's encrypted PALMOS_SIGNING_KEYSTORE_B64 secret using the existing signing key.
+Signed with the original PalmOS development certificate, verified on all five APKs. In-place upgrades require the installed APK to use the same certificate.
 EOF
-else
-  cat >> "$notes" <<'EOF'
-
-Signed using the configured persistent development key. In-place upgrades require the currently installed APK to use the same certificate.
-EOF
-fi
 
 # Versioned release is immutable: a previously published version is never
 # overwritten by a later commit or a different signing certificate.

@@ -14,6 +14,8 @@ concurrency:
 jobs:
   android:
     runs-on: ubuntu-24.04
+    env:
+      PALMOS_SIGNING_CERT_SHA256: "2fa0b1624c07cee5e849b58250f12c691f5c92ff15b8db29b2944f4b9221310e"
     outputs:
       version: ${{ steps.build.outputs.version }}
       persistent_signing: ${{ steps.signing.outputs.persistent }}
@@ -25,6 +27,26 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - name: Configure and verify original development signing key
+        id: signing
+        env:
+          SIGNING_KEY_B64: ${{ secrets.PALMOS_SIGNING_KEYSTORE_B64 }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$SIGNING_KEY_B64" ]]; then
+            echo "::error::PALMOS_SIGNING_KEYSTORE_B64 is required. Refusing to create a differently signed APK."
+            exit 1
+          fi
+          umask 077
+          keystore="$RUNNER_TEMP/palmos-signing.p12"
+          printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$keystore"
+          actual=$(keytool -exportcert -keystore "$keystore" -storetype PKCS12 -storepass android -alias androiddebugkey | sha256sum | cut -d' ' -f1)
+          if [[ "$actual" != "$PALMOS_SIGNING_CERT_SHA256" ]]; then
+            echo "::error::Signing certificate does not match the original PalmOS development certificate."
+            exit 1
+          fi
+          echo "PALMOS_SIGNING_KEYSTORE=$keystore" >> "$GITHUB_ENV"
+          echo "persistent=true" >> "$GITHUB_OUTPUT"
       - name: Fetch pinned CloudpilotEmu engine
         run: bash tools/fetch-upstream.sh
       - name: Test native bridge on host
@@ -43,21 +65,6 @@ jobs:
           echo "ANDROID_PLATFORM_JAR=$PWD/platform/android-35/android.jar" >> "$GITHUB_ENV"
           echo "ANDROID_BUILD_TOOLS=$PWD/buildtools/android-15" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_HOME=$PWD/android-ndk-r25c" >> "$GITHUB_ENV"
-      - name: Configure release signing
-        id: signing
-        env:
-          SIGNING_KEY_B64: ${{ secrets.PALMOS_SIGNING_KEYSTORE_B64 }}
-        run: |
-          set -euo pipefail
-          if [[ -n "$SIGNING_KEY_B64" ]]; then
-            umask 077
-            printf '%s' "$SIGNING_KEY_B64" | base64 --decode > "$RUNNER_TEMP/palmos-signing.p12"
-            echo "PALMOS_SIGNING_KEYSTORE=$RUNNER_TEMP/palmos-signing.p12" >> "$GITHUB_ENV"
-            echo "persistent=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::warning::No persistent signing key configured. CI APKs use a temporary debug key and cannot upgrade earlier installations."
-            echo "persistent=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Build universal and architecture-specific APKs
         id: build
         run: |
@@ -71,7 +78,13 @@ jobs:
           done
           cd android-build/output
           for abi in universal x86 armeabi-v7a arm64-v8a x86_64; do
-            test -s "PalmOS-Android-$version-$abi-debug.apk"
+            apk="PalmOS-Android-$version-$abi-debug.apk"
+            test -s "$apk"
+            actual=$("$ANDROID_BUILD_TOOLS/apksigner" verify --print-certs "$apk" | awk '/^Signer #[0-9]+ certificate SHA-256 digest:/ {print $NF}')
+            if [[ "$actual" != "$PALMOS_SIGNING_CERT_SHA256" ]]; then
+              echo "::error::Unexpected signing certificate on $apk"
+              exit 1
+            fi
           done
           sha256sum PalmOS-Android-"$version"-*-debug.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4

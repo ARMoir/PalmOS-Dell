@@ -34,13 +34,13 @@ To select an APK, use `adb shell getprop ro.product.cpu.abi`; on recent Android 
 
 Successful builds on `main` publish the full APK set and SHA-256 checksums to the [latest release](https://github.com/ARMoir/PalmOS-Dell/releases/latest). After a versioned release (e.g. `v0.9.1`) is published and all six assets are verified, the workflow deletes every older published release, including the legacy rolling release. Git tags and unpublished drafts are retained. Published versions are not overwritten; increment `versionName` and `versionCode` in `app/build.gradle` to publish a new build. The workflow can also be run manually on `main`.
 
-**Signing and upgrades:** all five APKs in a run share one signing certificate. For consistent upgrades between runs, set the repository's encrypted Actions secret `PALMOS_SIGNING_KEYSTORE_B64` to the base64 encoding of the existing development PKCS#12 signing key (alias `androiddebugkey`, password `android`). For example, on an authenticated local machine:
+**Signing and upgrades:** GitHub Actions requires the original PalmOS development certificate for all five APKs. Set the repository's encrypted Actions secret `PALMOS_SIGNING_KEYSTORE_B64` to the base64 encoding of the existing development PKCS#12 signing key (alias `androiddebugkey`, password `android`). For example, on an authenticated local machine:
 
 ```bash
 base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGNING_KEYSTORE_B64 --repo ARMoir/PalmOS-Dell
 ```
 
-Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
+Never commit the key or expose it in workflow logs. CI checks the keystore certificate and every APK against the original SHA-256 fingerprint (`2fa0b1624c07cee5e849b58250f12c691f5c92ff15b8db29b2944f4b9221310e`). If the secret is missing or incorrect, the workflow fails before publication; no temporary CI certificate is allowed. The pre-existing v0.9.1 release had a different signing certificate; v0.9.2 is the first version reserved for the corrected Actions release. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
 ## Version 0.9.1 • Guest execution and reset diagnostics
 
@@ -178,7 +178,7 @@ The app stores guest ROMs and sessions in its sandbox. To start with another ROM
 
 Version 0.1 booted genuine rePalm on a physical Dell Venue 7 3730. Version 0.2 has been demonstrated by the owner on the physical Dell. The owner reported fullscreen performance and excessive volume-button navigation in v0.3. Version 0.3.1 has not yet been tested there. Host JNI smoke tests passed for invalid-ROM rejection and an original minimal ARM guest (an infinite branch with a synthetic PV header), including save and restore in a new process. A separate local build with NDK r25c and API 19 successfully compiled the x86 native library and packaged a signed debug APK; `aapt` reported API 19 and x86, and `apksigner` verified v1 signing for KitKat. The current synthetic ARM fixture checks unknown battery APIs remain unmodified, RGB565 conversion and dirty-row transfer, including skipped rendering. Card image creation, mount, save/restore, eject/remount, rescue snapshot and backing-file copy are checked independently. Actual guest battery UI, removable media and host downloads still require hardware testing. The firmware and proprietary guest software are deliberately not distributed here.
 
-Local and GitHub Actions debug packages may have different signing keys; Android requires uninstalling a package before switching keys (this erases its private guest session). Keep and reuse the development signing keystore for future updates. `PALMOS_SIGNING_KEYSTORE` selects a persistent local development keystore for `tools/build-apk.sh` (default password `android`, alias `androiddebugkey`; never commit the key).
+Locally built debug packages can have different signing keys; GitHub Actions releases require the original certificate. Android requires uninstalling a package before switching keys (this erases its private guest session). Keep and reuse the development signing keystore for future updates. `PALMOS_SIGNING_KEYSTORE` selects a persistent local development keystore for `tools/build-apk.sh` (default password `android`, alias `androiddebugkey`; never commit the key).
 
 ## Sources and licensing
 
