@@ -13,6 +13,7 @@ final class Core {
     static native boolean supportsExpandedHeap();
     static native int startExpandedProfile(String rom,String state,String card,String id,boolean compact,int ramMb);
     static native long[] memoryDiagnostics();
+    static native long[] guestDiagnostics();
     static native void refresh();
     static native void audioEnabled(boolean enabled);
     static native int takeAudio(short[] samples);

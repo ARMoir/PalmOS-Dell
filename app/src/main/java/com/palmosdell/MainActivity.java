@@ -219,6 +219,7 @@ public final class MainActivity extends Activity {
             m.action("Dynamic heap",expandedHeap?"Expanded":"Standard",this::showHeapMenu);
         if(booted) {
             m.action("Memory diagnostics",this::showMemoryDiagnostics);
+            m.action("Guest execution diagnostics",this::showGuestDiagnostics);
             m.action("Soft reset","Restart Palm OS",()->confirmReset(false));
             m.action("Warm reset","Skip startup extensions",()->confirmReset(true));
         }
@@ -463,6 +464,41 @@ public final class MainActivity extends Activity {
     private String memorySize(long bytes){
         if(bytes<0)return "Unavailable";
         return String.format(Locale.US,"%,d KiB (%.2f MiB)",bytes/1024,bytes/1048576.0);
+    }
+    private String guestHex(long value) {
+        return value<0?"Not observed":String.format(Locale.US,"0x%08X",value);
+    }
+    private String guestAge(long value) {
+        return value<0?"Not observed":String.format(Locale.US,"%.1f s ago",value/1000.0);
+    }
+    private void showGuestDiagnostics() {
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Guest execution diagnostics")
+            .setMessage("Waiting for emulator worker…").setPositiveButton("Close",null).create();
+        Handler ui=new Handler(getMainLooper());
+        Runnable poll=new Runnable() {
+            @Override public void run() {
+                if(destroyed||!dialog.isShowing())return;
+                WORKER.post(()->{
+                    long[] d=Core.guestDiagnostics();
+                    final String detail="Execution loop requested: "+(running?"Running":"Paused")
+                        +"\nCompleted native steps: "+d[0]+"\nLast completed step: "+guestAge(d[1])
+                        +"\nGuest scheduler time: "+(d[2]<0?"Unavailable":d[2]+" ms")
+                        +"\nARM PC: "+guestHex(d[3])+"\nARM CPSR: "+guestHex(d[4])
+                        +"\n68K PC (PACE active): "+guestHex(d[5])
+                        +"\nLast observed 68K trap: "+guestHex(d[6])
+                        +"\nLast observed EvtGetEvent: "+guestAge(d[7])
+                        +"\nGuest UI initialized: "+(d[8]==1?"Yes":"No")
+                        +"\nReset requests returned: "+d[9]+"\nLast reset: "+guestAge(d[10])
+                        +"\n\nValues update once per second. A stationary counter or a dialog waiting for the worker can help distinguish a scheduler stall from a guest OS lockup.";
+                    ui.post(()->{
+                        if(destroyed||!dialog.isShowing())return;
+                        dialog.setMessage(detail);ui.postDelayed(this,1000);
+                    });
+                });
+            }
+        };
+        dialog.setOnDismissListener(d->ui.removeCallbacks(poll));
+        dialog.show();ui.post(poll);
     }
     private void showMemoryDiagnostics(){
         if(busy||!booted)return;
@@ -914,12 +950,22 @@ public final class MainActivity extends Activity {
             .setNegativeButton("Cancel",null).setPositiveButton("Reset",(d,i)->{
                 if(busy||!booted)return;
                 busy=true;updateUi();volumeTap.reset();
+                message("Saving current session before reset…");
                 WORKER.post(()->{
                     if(!saveOnWorker(false)){finishOperation("Reset cancelled","Could not save the current session. Check available storage first.");return;}
                     Core.pen(0,0,false);for(int k=1;k<=10;k++)Core.key(k,false);
-                    if(warm?Core.warmReset():Core.softReset())message(warm?"Palm OS warm reset":"Palm OS restarting");
-                    else message("Palm OS reset failed");
-                    runOnUiThread(()->{busy=false;updateUi();});
+                    boolean reset=warm?Core.warmReset():Core.softReset();
+                    if(reset) {
+                        // Re-arm exactly one execution tick even if the old
+                        // loop stopped progressing before the reset.
+                        WORKER.removeCallbacks(tick);
+                        if(resumed&&screenOn&&!switchingProfile&&!destroyed) {
+                            running=true;lastFrameAttempt=0;lastCheckpoint=SystemClock.uptimeMillis();
+                            Core.refresh();WORKER.post(tick);
+                        }
+                        message("Guest reset issued; waiting for Palm OS to boot");
+                    }else message("Palm OS reset failed");
+                    runOnUiThread(()->{busy=false;updateUi();startRunning();syncAudio();});
                 });
             }).show();
     }

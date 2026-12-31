@@ -42,6 +42,12 @@ base64 -w0 /path/to/existing-development-signing.p12 | gh secret set PALMOS_SIGN
 
 Never commit the key or expose it in workflow logs. Without the secret, CI uses a temporary debug key and release notes explicitly mark these APKs as fresh-install only. For an existing Dell installation, use an APK signed with its original key; uninstalling to install a different key deletes its private PalmOS data.
 
+## Version 0.9.1 • Guest execution and reset diagnostics
+
+**Palm system → Guest execution diagnostics** reports completed native steps, guest scheduler time, ARM PC/CPSR, active PACE PC, last observed 68K trap/event call, UI initialization and reset status. It polls the emulator worker independently of guest memory API injection. No guest memory is modified by this diagnostic.
+
+Soft/warm reset now reanchors the adaptive host loop and explicitly requeues guest execution and rendering when the activity is active. Reset messages distinguish session saving from a reset request returning; neither promises that the guest has booted. No ROM, heap or session format changes. This addresses possible loop scheduling failures, but the reported intermittent guest freeze needs device verification.
+
 ## Version 0.9.0 • Guest performance profiles
 
 Open **Preferences → Performance** to choose Economy (50 MHz, 65% CPU load budget), Balanced (100 MHz, 93%), Fast (180 MHz, 97%), Turbo (300 MHz, 97%) or Unlimited (adaptive host limit, 97%). These limit the emulated guest clock, not the Android hardware clock. Unlimited retains the upstream adaptive scheduler and its maximum representable cycle rate; it is not a fixed speed or a guarantee of faster execution. Turbo/Unlimited may increase CPU use, heat and battery drain. Return to Balanced if responsiveness suffers.

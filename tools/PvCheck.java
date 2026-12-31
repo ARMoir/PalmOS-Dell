@@ -34,6 +34,13 @@ public class PvCheck {
    if(Core.performanceDiagnostics()[4]!=-1)throw new AssertionError("Sample reset");
    Core.performance(false);
    for(int i=0;i<4;i++) { Thread.sleep(17); Core.tick(); }
+   long[] before=Core.guestDiagnostics();
+   if(before[0]<=0||before[1]<0||before[3]<0)throw new AssertionError("Guest execution diagnostics");
+   if(!Core.softReset())throw new AssertionError("Guest reset");
+   long[] reset=Core.guestDiagnostics();
+   if(reset[9]!=before[9]+1||reset[1]!=-1||reset[10]<0)throw new AssertionError("Guest reset diagnostics");
+   for(int i=0;i<4;i++){Thread.sleep(17);Core.stepInto(null);}
+   if(Core.guestDiagnostics()[0]<=before[0])throw new AssertionError("Guest reset execution");
    if(!Core.save(state.toString())) throw new AssertionError("save failed");
    System.out.println("Synthetic ARM guest ("+mb+" MB) ran and saved: "+Files.size(state));
  }

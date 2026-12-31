@@ -95,6 +95,8 @@ constexpr size_t MAX_CARD=128u<<20;
 std::unique_ptr<MainLoop> loop;
 int performanceId=palmPerformance::balanced;
 palmPerformance::Sample performanceSample;
+uint64_t completedTicks=0,lastTickUsec=0,lastEventUsec=0,lastResetUsec=0,resetCount=0;
+uint16_t lastObservedTrap=0;
 void applyPerformance(int id) {
     if(!loop || !palmPerformance::valid(id)) return;
     performanceId=id;
@@ -106,7 +108,9 @@ void applyPerformance(int id) {
 void cycleGuest() {
     const uint64_t begin=timestampUsec();
     const double emulated=loop->Cycle(begin);
-    performanceSample.add(begin,timestampUsec(),emulated,loop->GetCurrentIps());
+    lastTickUsec=timestampUsec();
+    ++completedTicks;
+    performanceSample.add(begin,lastTickUsec,emulated,loop->GetCurrentIps());
 }
 std::vector<uint8_t> rom;
 std::vector<jint> pixels(W*H, static_cast<jint>(0xff000000));
@@ -225,6 +229,10 @@ int startGuest(JNIEnv* env,jstring romPath,jstring statePath,const std::string& 
 // Linker wrap retains upstream NVFS patches and all other PACE behavior.
 extern "C" bool __real__Z14patch68kHandlet(uint16_t trap);
 extern "C" bool __wrap__Z14patch68kHandlet(uint16_t trap) {
+    if(soc) {
+        lastObservedTrap=trap;
+        if(trap==SYSCALL_68K_EVT_GET_EVENT)lastEventUsec=timestampUsec();
+    }
     if(soc && (trap==SYSCALL_68K_SYS_LIB_FIND || trap>=0xa800) &&
        netLibTrap(soc->GetCpu(),trap,RAM)) return true;
     // In the verified PV ROM, AppsViewDisplayBatteryLevel tests bit 3 of
@@ -280,6 +288,23 @@ extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_memoryDiagnosti
     jlongArray result=env->NewLongArray(7);
     if(result)env->SetLongArrayRegion(result,0,7,data);
     return result;
+}
+extern "C" JNIEXPORT jlongArray JNICALL Java_com_palmosdell_Core_guestDiagnostics(JNIEnv* env,jclass) {
+    const uint64_t now=timestampUsec();
+    auto age=[now](uint64_t then)->jlong {return then && now>=then?static_cast<jlong>((now-then)/1000):-1;};
+    auto* cpu=soc?soc->GetCpu():nullptr;
+    const bool pace=cpu&&cpuIsModePace(cpu);
+    jlong values[]={static_cast<jlong>(completedTicks),age(lastTickUsec),
+        soc?static_cast<jlong>(soc->GetTime()/1000000):-1,
+        cpu?static_cast<jlong>(cpuGetRegExternal(cpu,15)):-1,
+        cpu?static_cast<jlong>(cpuGetRegExternal(cpu,ARM_REG_NUM_CPSR)):-1,
+        pace?static_cast<jlong>(paceGetPC()):-1,
+        lastObservedTrap?static_cast<jlong>(lastObservedTrap):-1,age(lastEventUsec),
+        soc&&systemStateIsUiInitialized(soc->GetSystemState())?1:0,
+        static_cast<jlong>(resetCount),age(lastResetUsec)};
+    auto out=env->NewLongArray(11);
+    if(out)env->SetLongArrayRegion(out,0,11,values);
+    return out;
 }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_refresh(JNIEnv*,jclass) { if(soc) soc->SetFramebufferDirty(); }
 extern "C" JNIEXPORT void JNICALL Java_com_palmosdell_Core_audioEnabled(JNIEnv*,jclass,jboolean enabled) {
@@ -389,6 +414,13 @@ static jboolean resetGuest(bool warm) {
     // boot-time key sample sees it for two seconds of guest time.
     if(warm)soc->JamKey(keyIdUp,2000);
     soc->Reset(); // hardware reset; RAM and persistent databases are retained
+    // Reanchor the host scheduler after a reset, keeping the selected mode.
+    // The power-on state restores the guest scheduler independently.
+    loop=std::make_unique<MainLoop>(soc);
+    applyPerformance(performanceId);
+    lastTickUsec=lastEventUsec=0;
+    lastObservedTrap=0;
+    lastResetUsec=timestampUsec();++resetCount;
     soc->ApplyBattery();
     audioQueueClear(audio);
     soc->SetFramebufferDirty();
